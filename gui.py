@@ -1,9 +1,10 @@
-"""Loi vao mong cua giao dien desktop - logic that nam o package guiapp/
-(guiapp/app.py, guiapp/controller.py, guiapp/config_editor.py).
+"""Thin entry point for the desktop GUI; the real logic is in the guiapp/ package.
 
-Chay (khuyen dung, khong hien console rieng cho log vi log da hien trong GUI):
+Launched by gui.vbs and by the GUI's "Relaunch as Admin", so keep this path.
+
+Run (recommended; no console, logs show in the GUI):
   .venv/Scripts/pythonw.exe gui.py
-Hoac (giu console de xem thêm log song song):
+Or keep a console for extra log output:
   .venv/Scripts/python.exe gui.py
 """
 

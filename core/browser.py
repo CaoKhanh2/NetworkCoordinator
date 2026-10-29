@@ -1,13 +1,16 @@
-"""Launch Chrome/Edge voi SOCKS5 proxy + profile rieng.
+"""Launch Chrome/Edge with the SOCKS5 proxy and a separate profile.
 
-Spec 5.3: mo browser tro vao proxy local, dung user-data-dir rieng de cua so
-nay tach biet voi profile thuong (khong dung chung cookie/session, va de dong
-rieng khi cleanup). Tra ve subprocess.Popen cho coordinator quan ly vong doi.
+Spec 5.3: open a browser pointed at the local proxy, using its own
+user-data-dir so this window is isolated from the normal profile (no shared
+cookies/sessions, and it can be closed on its own during cleanup). Returns a
+subprocess.Popen so the coordinator can manage its lifetime.
 
-Chromium voi --proxy-server="socks5://..." mac dinh resolve DNS qua proxy
-(remote DNS) -> dung y do: ca TCP lan DNS deu di duong Wi-Fi.
+Chromium with --proxy-server="socks5://..." resolves DNS through the proxy by
+default (remote DNS) -> as intended: both TCP and DNS go over Wi-Fi.
 
-Thong bao runtime giu ASCII-only (tranh crash console cp1252 tren Windows).
+Runtime messages stay ASCII-only (avoids crashing the cp1252 console on Windows).
+
+Standalone: .venv\\Scripts\\python.exe -m core.browser
 """
 
 import os
@@ -15,7 +18,7 @@ import subprocess
 import sys
 import tempfile
 
-# Vi tri cai dat mac dinh, thu lan luot.
+# Default install locations, tried in order.
 _EDGE_PATHS = (
     r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
     r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
@@ -35,40 +38,40 @@ def _first_existing(paths):
 
 
 def find_browser_path(browser="edge"):
-    """Tra ve duong dan exe cua 'edge' hoac 'chrome'. None neu khong tim thay."""
+    """Return the exe path for 'edge' or 'chrome'. None if not found."""
     if browser == "edge":
         return _first_existing(_EDGE_PATHS)
     if browser == "chrome":
         return _first_existing(_CHROME_PATHS)
-    raise ValueError("browser phai la 'edge' hoac 'chrome', nhan: %r" % browser)
+    raise ValueError("browser must be 'edge' or 'chrome', got: %r" % browser)
 
 
-# Co an danh theo tung Chromium: Chrome dung --incognito, Edge dung --inprivate.
+# Private-mode flag per Chromium flavor: Chrome uses --incognito, Edge uses --inprivate.
 _PRIVATE_FLAG = {"chrome": "--incognito", "edge": "--inprivate"}
 
 
 def _make_profile_dir(browser):
-    """Tao thu muc profile tam rieng cho cua so dung proxy."""
+    """Create a temporary profile directory for the proxied window."""
     return tempfile.mkdtemp(prefix="netcoord-%s-" % browser)
 
 
 def launch(browser="edge", proxy="socks5://127.0.0.1:1080", profile_dir=None,
            browser_path=None, start_url=None, incognito=False):
-    """Launch browser voi proxy + profile rieng. Tra ve (Popen, profile_dir).
+    """Launch the browser with the proxy and its own profile. Returns (Popen, profile_dir).
 
     - browser: 'edge' | 'chrome'
-    - proxy: chuoi proxy-server, vd 'socks5://127.0.0.1:1080'
-    - profile_dir: thu muc user-data-dir; None -> tu tao thu muc tam
-    - browser_path: ep duong dan exe; None -> tu do
-    - start_url: URL mo san (vd trang 'what is my IP' de doi chieu)
-    - incognito: True -> mo o che do an danh (--incognito / --inprivate). Van
-      giu --user-data-dir rieng de la mot instance tach biet CO proxy (khong
-      dinh vao Chrome/Edge thuong dang chay o mang cong ty).
+    - proxy: proxy-server string, e.g. 'socks5://127.0.0.1:1080'
+    - profile_dir: user-data-dir; None -> create a temp directory
+    - browser_path: force the exe path; None -> auto-detect
+    - start_url: URL to open first (e.g. a 'what is my IP' page to verify)
+    - incognito: True -> open in private mode (--incognito / --inprivate). Still
+      keeps a separate --user-data-dir so it is a separate instance WITH the
+      proxy (not attached to the normal Chrome/Edge running on the corporate network).
     """
     exe = browser_path or find_browser_path(browser)
     if not exe:
         raise RuntimeError(
-            "Khong tim thay %s. Cai dat hoac truyen browser_path/--browser-path." % browser
+            "%s not found. Install it or pass browser_path/--browser-path." % browser
         )
     if profile_dir is None:
         profile_dir = _make_profile_dir(browser)
@@ -79,7 +82,7 @@ def launch(browser="edge", proxy="socks5://127.0.0.1:1080", profile_dir=None,
         exe,
         '--proxy-server=%s' % proxy,
         '--user-data-dir=%s' % profile_dir,
-        # Cua so moi, khong dinh toi instance Edge/Chrome dang chay san (neu co):
+        # New window, not attached to an already running Edge/Chrome instance (if any):
         '--no-first-run',
         '--no-default-browser-check',
         '--new-window',
@@ -90,7 +93,7 @@ def launch(browser="edge", proxy="socks5://127.0.0.1:1080", profile_dir=None,
         args.append(start_url)
 
     proc = subprocess.Popen(args)
-    print("[browser] launched %s%s (pid=%s)" % (browser, " (an danh)" if incognito else "", proc.pid))
+    print("[browser] launched %s%s (pid=%s)" % (browser, " (private)" if incognito else "", proc.pid))
     print("[browser] proxy=%s" % proxy)
     print("[browser] profile=%s" % profile_dir)
     return proc, profile_dir
@@ -99,17 +102,17 @@ def launch(browser="edge", proxy="socks5://127.0.0.1:1080", profile_dir=None,
 def _main():
     import argparse
 
-    parser = argparse.ArgumentParser(description="Launch browser voi SOCKS5 proxy + profile rieng.")
+    parser = argparse.ArgumentParser(description="Launch a browser with the SOCKS5 proxy and a separate profile.")
     parser.add_argument("--browser", choices=["edge", "chrome"], default="edge")
     parser.add_argument("--proxy", default="socks5://127.0.0.1:1080")
     parser.add_argument("--profile-dir", default=None)
     parser.add_argument("--browser-path", default=None)
-    parser.add_argument("--incognito", action="store_true", help="mo o che do an danh")
+    parser.add_argument("--incognito", action="store_true", help="open in private mode")
     parser.add_argument("--url", default="https://api.ipify.org?format=json")
     args = parser.parse_args()
 
     path = find_browser_path(args.browser)
-    print("[browser] phat hien %s -> %s" % (args.browser, path or "(khong thay)"))
+    print("[browser] detected %s -> %s" % (args.browser, path or "(not found)"))
     if not path and not args.browser_path:
         sys.exit(1)
 
@@ -121,9 +124,9 @@ def _main():
         start_url=args.url,
         incognito=args.incognito,
     )
-    print("[browser] dong cua so de ket thuc...")
+    print("[browser] close the window to exit...")
     proc.wait()
-    print("[browser] da dong.")
+    print("[browser] closed.")
 
 
 if __name__ == "__main__":

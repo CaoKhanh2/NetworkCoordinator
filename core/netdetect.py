@@ -1,16 +1,19 @@
-"""Do adapter mang va IPv4, + helper ket noi Wi-Fi theo SSID.
+"""Detect network adapters and IPv4 addresses, plus a helper to connect Wi-Fi by SSID.
 
-Phan detection (spec 5.2): dua tren psutil.net_if_addrs() + net_if_stats().
-  - Bo qua dia chi APIPA (169.254.*) va loopback.
-  - find_wifi_ip(hint="Wi-Fi"): IPv4 cua interface co ten chua hint.
-  - find_lan_ip(): tuong tu cho card Ethernet (chi de hien thi/doi chieu).
+Detection (spec 5.2): based on psutil.net_if_addrs() + net_if_stats().
+  - Skips APIPA (169.254.*) and loopback addresses.
+  - find_wifi_ip(hint="Wi-Fi"): IPv4 of the interface whose name contains hint.
+  - find_lan_ip(): same for the Ethernet adapter (display/verification only).
 
-Phan ket noi Wi-Fi (mo rong ngoai plan goc, theo quyet dinh "auto-connect,
-password optional"): neu may da co profile/dang noi SSID thi dung luon; chi khi
-chua co profile moi dung password de tao profile WPA2PSK roi connect. Toan bo
-dung netsh wlan -> KHONG dung toi routing table / default gateway.
+Wi-Fi connect (beyond the original plan, per the "auto-connect, password
+optional" decision): if the machine already has a profile for / is connected
+to the SSID, use it as is; only when there is no profile is the password used
+to create a WPA2PSK profile and connect. Everything goes through netsh wlan ->
+the routing table and default gateway are NOT touched.
 
-Moi thong bao runtime giu ASCII-only de tranh crash console cp1252 tren Windows.
+All runtime messages stay ASCII-only to avoid crashing the cp1252 console on Windows.
+
+Standalone: .venv\\Scripts\\python.exe -m core.netdetect
 """
 
 import socket
@@ -20,15 +23,15 @@ import time
 
 try:
     import psutil
-except ImportError:  # pragma: no cover - thong bao ro rang neu thieu dep
-    print("[netdetect] thieu psutil. Chay: uv add psutil --native-tls", file=sys.stderr)
+except ImportError:  # pragma: no cover - clear message if the dependency is missing
+    print("[netdetect] psutil is missing. Run: uv add psutil --native-tls", file=sys.stderr)
     raise
 
-# Cac ten interface thuong gap cho card co day (de doan LAN).
+# Common interface names for wired adapters (used to guess the LAN).
 _LAN_HINTS = ("Ethernet", "Local Area Connection", "eth")
 
-# Adapter ao / khong phai card vat ly thuc -> loai khi doan LAN (tranh chon nham
-# vEthernet cua Hyper-V/WSL, VPN, VirtualBox...).
+# Virtual / non-physical adapters -> excluded when guessing the LAN (avoids
+# picking Hyper-V/WSL vEthernet, VPN, VirtualBox... by mistake).
 _VIRTUAL_HINTS = (
     "vethernet", "virtual", "hyper-v", "wsl", "vmware", "vbox", "virtualbox",
     "loopback", "default switch", "bluetooth", "tap-", "tun", "vpn",
@@ -41,7 +44,7 @@ def _is_virtual(name):
 
 
 def _is_usable_ipv4(ip):
-    """Loai loopback va APIPA (169.254.*)."""
+    """Reject loopback and APIPA (169.254.*)."""
     if not ip:
         return False
     if ip.startswith("127.") or ip.startswith("169.254."):
@@ -50,9 +53,9 @@ def _is_usable_ipv4(ip):
 
 
 def list_adapters():
-    """Tra ve list[{name, ipv4, is_up}] cho moi interface co IPv4 dung duoc.
+    """Return list[{name, ipv4, is_up}] for every interface.
 
-    Interface khong co IPv4 hop le se co ipv4=None nhung van liet ke (de debug).
+    Interfaces without a usable IPv4 get ipv4=None but are still listed (for debugging).
     """
     addrs = psutil.net_if_addrs()
     stats = psutil.net_if_stats()
@@ -69,13 +72,13 @@ def list_adapters():
 
 
 def _find_ip_by_hints(hints, prefer_up=True, skip_virtual=False):
-    """Tim IPv4 cua interface dau tien co ten chua mot trong cac hint (case-insensitive).
+    """Find the IPv4 of the first interface whose name contains one of the hints (case-insensitive).
 
-    skip_virtual=True -> bo qua adapter ao (vEthernet/WSL/VPN...) de doan LAN that.
+    skip_virtual=True -> skip virtual adapters (vEthernet/WSL/VPN...) to find the real LAN.
     """
     hints_low = [h.lower() for h in hints]
     candidates = list_adapters()
-    # Uu tien interface dang up + co IPv4.
+    # Prefer interfaces that are up and have an IPv4.
     ordered = sorted(candidates, key=lambda a: (not a["is_up"],))
     for ad in ordered:
         if skip_virtual and _is_virtual(ad["name"]):
@@ -88,21 +91,21 @@ def _find_ip_by_hints(hints, prefer_up=True, skip_virtual=False):
 
 
 def find_wifi_ip(hint="Wi-Fi"):
-    """IPv4 cua card Wi-Fi (interface co ten chua `hint`). None neu khong thay."""
+    """IPv4 of the Wi-Fi adapter (interface whose name contains `hint`). None if not found."""
     return _find_ip_by_hints([hint])
 
 
 def find_lan_ip(hint=None):
-    """IPv4 cua card Ethernet/LAN. `hint` override ten interface neu can."""
+    """IPv4 of the Ethernet/LAN adapter. `hint` overrides the interface name if needed."""
     hints = [hint] if hint else list(_LAN_HINTS)
     return _find_ip_by_hints(hints, skip_virtual=True)
 
 
 # ---------------------------------------------------------------------------
-# Phan ket noi Wi-Fi qua netsh (Windows)
+# Wi-Fi connect via netsh (Windows)
 # ---------------------------------------------------------------------------
 
-# Profile WPA2-PSK toi gian. {ssid} va {password} duoc chen vao.
+# Minimal WPA2-PSK profile. {ssid} and {password} are filled in.
 _PROFILE_XML = """<?xml version="1.0"?>
 <WLANProfile xmlns="http://www.microsoft.com/networking/WLAN/profile/v1">
   <name>{ssid}</name>
@@ -132,7 +135,7 @@ _PROFILE_XML = """<?xml version="1.0"?>
 
 
 def _run(cmd):
-    """Chay netsh, tra ve (returncode, stdout+stderr). Khong nem loi."""
+    """Run netsh and return (returncode, stdout+stderr). Never raises."""
     proc = subprocess.run(
         cmd, capture_output=True, text=True, errors="ignore"
     )
@@ -140,7 +143,7 @@ def _run(cmd):
 
 
 def get_current_ssid(interface="Wi-Fi"):
-    """SSID hien dang ket noi tren `interface`, hoac None neu chua noi."""
+    """SSID currently connected on `interface`, or None if not connected."""
     _, out = _run(["netsh", "wlan", "show", "interfaces"])
     cur_name = None
     cur_ssid = None
@@ -157,7 +160,7 @@ def get_current_ssid(interface="Wi-Fi"):
 
 
 def radio_software_on(interface="Wi-Fi"):
-    """True neu radio Wi-Fi dang bat (Software On). None neu khong xac dinh duoc."""
+    """True if the Wi-Fi radio is on (Software On). None if it cannot be determined."""
     _, out = _run(["netsh", "wlan", "show", "interfaces"])
     for line in out.splitlines():
         low = line.strip().lower()
@@ -166,12 +169,12 @@ def radio_software_on(interface="Wi-Fi"):
                 return True
             if "off" in low:
                 return False
-    return None  # khong thay dong Radio status (vd interface khong ho tro)
+    return None  # no Radio status line (e.g. the interface does not support it)
 
 
-# PowerShell dung WinRT Radio API de bat lai Wi-Fi khi bi tat bang software
-# (toggle Wi-Fi cua Windows). Day la cach duy nhat khong can app GUI; van minh
-# bach, khong ne tranh gi.
+# PowerShell uses the WinRT Radio API to turn Wi-Fi back on when it was turned
+# off in software (the Windows Wi-Fi toggle). This is the only way that needs
+# no GUI app; it is transparent and bypasses nothing.
 _RADIO_ON_PS = r"""
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
@@ -186,7 +189,7 @@ if ($wifi) { $null = Await ($wifi.SetStateAsync('On')) ([Windows.Devices.Radios.
 
 
 def enable_wifi_radio(interface="Wi-Fi", timeout=8):
-    """Bat lai radio Wi-Fi (Software On) qua WinRT. Tra ve True neu da bat duoc."""
+    """Turn the Wi-Fi radio back on (Software On) via WinRT. Returns True if it is on."""
     if radio_software_on(interface) is True:
         return True
     proc = subprocess.run(
@@ -195,7 +198,7 @@ def enable_wifi_radio(interface="Wi-Fi", timeout=8):
     )
     out = (proc.stdout or "") + (proc.stderr or "")
     if "NOWIFI" in out:
-        raise RuntimeError("Khong tim thay radio Wi-Fi tren may.")
+        raise RuntimeError("No Wi-Fi radio found on this machine.")
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if radio_software_on(interface) is True:
@@ -210,7 +213,7 @@ def _profile_exists(ssid):
 
 
 def _add_profile(ssid, password):
-    """Tao profile WPA2PSK tu password (ghi file tam, netsh add, xoa file)."""
+    """Create a WPA2PSK profile from the password (write a temp file, netsh add, delete the file)."""
     import os
     import tempfile
 
@@ -221,7 +224,7 @@ def _add_profile(ssid, password):
             f.write(xml)
         rc, out = _run(["netsh", "wlan", "add", "profile", "filename=" + path, "user=all"])
         if rc != 0:
-            raise RuntimeError("netsh add profile that bai: " + out.strip())
+            raise RuntimeError("netsh add profile failed: " + out.strip())
     finally:
         try:
             os.remove(path)
@@ -230,42 +233,42 @@ def _add_profile(ssid, password):
 
 
 def connect_wifi(ssid, password=None, interface="Wi-Fi", timeout=20):
-    """Bao dam `interface` da ket noi `ssid`, tra ve IPv4 cua card Wi-Fi.
+    """Make sure `interface` is connected to `ssid`; return the Wi-Fi adapter's IPv4.
 
     Logic (auto-connect, password optional):
-      1. Neu dang noi dung ssid va da co IPv4 -> tra ve luon.
-      2. Neu chua co profile va co password -> tao profile WPA2PSK.
-      3. netsh wlan connect, doi toi `timeout` giay de cap IP.
+      1. If already connected to ssid with an IPv4 -> return it.
+      2. If there is no profile and a password is given -> create a WPA2PSK profile.
+      3. netsh wlan connect, then wait up to `timeout` seconds for an IP.
 
-    Nem RuntimeError voi thong bao ro neu khong the ket noi / khong lay duoc IP.
+    Raises RuntimeError with a clear message if it cannot connect / get an IP.
     """
-    # 1. Da noi san?
+    # 1. Already connected?
     if get_current_ssid(interface) == ssid:
         ip = find_wifi_ip(interface)
         if ip:
             return ip
 
-    # 1b. Radio bi tat bang software -> netsh connect se loi 0x80342002. Bat lai.
+    # 1b. Radio turned off in software -> netsh connect fails with 0x80342002. Turn it back on.
     if radio_software_on(interface) is False:
         if not enable_wifi_radio(interface):
             raise RuntimeError(
-                "Radio Wi-Fi dang TAT (Software Off) va khong tu bat duoc. "
-                "Hay bat Wi-Fi trong Windows quick settings roi chay lai."
+                "Wi-Fi radio is OFF (Software Off) and could not be turned on automatically. "
+                "Turn Wi-Fi on in Windows quick settings and run again."
             )
 
-    # 2. Chua co profile -> can password de tao.
+    # 2. No profile -> a password is needed to create one.
     if not _profile_exists(ssid):
         if not password:
             raise RuntimeError(
-                "Chua co profile cho SSID '%s' va config khong co password. "
-                "Dien 'wifi.password' trong config.yaml roi chay lai." % ssid
+                "No profile for SSID '%s' and no password in config. "
+                "Set 'wifi.password' in config.yaml and run again." % ssid
             )
         _add_profile(ssid, password)
 
-    # 3. Connect + cho cap IP.
+    # 3. Connect and wait for an IP.
     rc, out = _run(["netsh", "wlan", "connect", "name=" + ssid, "interface=" + interface])
     if rc != 0:
-        raise RuntimeError("netsh connect that bai: " + out.strip())
+        raise RuntimeError("netsh connect failed: " + out.strip())
 
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -276,24 +279,25 @@ def connect_wifi(ssid, password=None, interface="Wi-Fi", timeout=20):
         time.sleep(1)
 
     raise RuntimeError(
-        "Ket noi '%s' nhung khong lay duoc IPv4 sau %ds (kiem tra mat khau/tin hieu)."
+        "Connected to '%s' but got no IPv4 after %ds (check the password/signal)."
         % (ssid, timeout)
     )
 
 
 # ---------------------------------------------------------------------------
-# Quan ly interface metric (de LAN/cong ty thanh duong mac dinh)
+# Interface metric management (so LAN/corporate becomes the default route)
 # ---------------------------------------------------------------------------
 #
-# Mac dinh khi Wi-Fi vua noi, Windows hay chon Wi-Fi lam default route (metric
-# thap hon). De "moi app khac di LAN, chi browser di Wi-Fi" thi LAN phai la
-# default -> tam nang metric Wi-Fi len cao. Day la thay doi cau hinh he thong
-# (interface metric) nhung dao nguoc duoc (tra ve AutomaticMetric). Can quyen
-# admin. KHONG dung toi default gateway hay route table thu cong.
+# By default, right after Wi-Fi connects, Windows tends to pick Wi-Fi as the
+# default route (lower metric). For "every other app uses LAN, only the browser
+# uses Wi-Fi", LAN must be the default -> temporarily raise the Wi-Fi metric.
+# This is a system setting change (interface metric) but it is reversible
+# (back to AutomaticMetric). Needs admin rights. Does NOT touch the default
+# gateway or add manual routes.
 
 
 def is_admin():
-    """True neu tien trinh dang chay voi quyen admin (can de doi metric)."""
+    """True if the process runs with admin rights (needed to change the metric)."""
     try:
         import ctypes
         return bool(ctypes.windll.shell32.IsUserAnAdmin())
@@ -302,7 +306,7 @@ def is_admin():
 
 
 def set_interface_metric(alias, metric):
-    """Dat interface metric tinh (tat AutomaticMetric). Tra ve True neu OK."""
+    """Set a static interface metric (disables AutomaticMetric). Returns True on success."""
     cmd = (
         "Set-NetIPInterface -InterfaceAlias '%s' -AddressFamily IPv4 "
         "-InterfaceMetric %d" % (alias, int(metric))
@@ -315,7 +319,7 @@ def set_interface_metric(alias, metric):
 
 
 def restore_interface_metric(alias):
-    """Tra interface ve AutomaticMetric (nguyen trang). Tra ve True neu OK."""
+    """Set the interface back to AutomaticMetric (original state). Returns True on success."""
     cmd = (
         "Set-NetIPInterface -InterfaceAlias '%s' -AddressFamily IPv4 "
         "-AutomaticMetric Enabled" % alias
@@ -328,7 +332,7 @@ def restore_interface_metric(alias):
 
 
 def default_route_interface():
-    """Ten interface Windows dung de di Internet (doi chieu LAN/Wi-Fi)."""
+    """Name of the interface Windows uses to reach the Internet (to check LAN vs Wi-Fi)."""
     cmd = (
         "(Find-NetRoute -RemoteIPAddress '1.1.1.1' | "
         "Select-Object -First 1 -ExpandProperty InterfaceAlias)"
@@ -348,10 +352,10 @@ def _main():
     print()
     wifi = find_wifi_ip()
     lan = find_lan_ip()
-    print("Wi-Fi IP : %s" % (wifi or "(khong tim thay)"))
-    print("LAN  IP  : %s" % (lan or "(khong tim thay)"))
+    print("Wi-Fi IP : %s" % (wifi or "(not found)"))
+    print("LAN  IP  : %s" % (lan or "(not found)"))
     cur = get_current_ssid()
-    print("SSID hien tai (Wi-Fi): %s" % (cur or "(chua noi)"))
+    print("Current SSID (Wi-Fi): %s" % (cur or "(not connected)"))
 
 
 if __name__ == "__main__":

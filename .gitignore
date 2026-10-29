@@ -3,3 +3,8 @@ config.yaml
 __pycache__/
 *.pyc
 .venv/
+
+# Local tool state (Impeccable design skill)
+.claude/
+.impeccable/config.local.json
+.impeccable/critique/

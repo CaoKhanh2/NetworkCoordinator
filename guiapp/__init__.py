@@ -1,6 +1,6 @@
-"""guiapp - giao dien Tkinter cua NetworkCoordinator (xem guiapp/app.py).
+"""guiapp - the NetworkCoordinator Tkinter GUI (see guiapp/app.py).
 
-Ten package la 'guiapp' (khong phai 'gui') de tranh trung ten voi file goc
-`gui.py` (loi vao mong) - Python se nham lan module/package neu trung ten
-trong cung thu muc.
+Named 'guiapp' rather than 'gui' to avoid clashing with the root entry point
+`gui.py`: a module and a package with the same name in one directory confuse
+Python's imports.
 """

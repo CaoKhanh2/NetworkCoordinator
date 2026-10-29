@@ -34,9 +34,10 @@ uv sync
 .venv\Scripts\python.exe cust.py run -- curl https://api.ipify.org
 
 # Run one module standalone for debugging
-.venv\Scripts\python.exe netdetect.py                          # print Wi-Fi/LAN IP, SSID
-.venv\Scripts\python.exe proxy.py --bind-ip 172.16.20.50       # SOCKS5 only
-.venv\Scripts\python.exe httpproxy.py --bind-ip 172.16.20.50   # HTTP proxy only
+.venv\Scripts\python.exe -m core.netdetect                          # print Wi-Fi/LAN IP, SSID
+.venv\Scripts\python.exe -m core.proxy --bind-ip 172.16.20.50       # SOCKS5 only
+.venv\Scripts\python.exe -m core.httpproxy --bind-ip 172.16.20.50   # HTTP proxy only
+.venv\Scripts\python.exe -m core.browser --browser chrome           # browser only (proxy must be up)
 
 # Syntax check (there is no test suite and no linter configured)
 .venv\Scripts\python.exe -m py_compile core/*.py guiapp/*.py
@@ -68,11 +69,16 @@ Sending a CLI tool to 1080 is the most common configuration mistake — it will 
 
 ### Module layout
 
-Real logic lives in two packages. The same-named files at the repo root
-(`coordinator.py`, `proxy.py`, `httpproxy.py`, `cust.py`, `netdetect.py`, `browser.py`, `gui.py`)
-are **thin entry points** — a few lines that re-export and call `main()`. They exist so existing
-shortcuts, `.cmd` files and `$PROFILE` functions keep working. **Edit `core/` and `guiapp/`, never
-the root shims.**
+Real logic lives in two packages. Three files at the repo root are **thin entry points** that
+re-export and call `main()`; each has a caller that depends on its exact path:
+
+- `cust.py` — shortcuts outside the repo (a `.cmd` on PATH, a `$PROFILE` function) run
+  `D:\NetworkCoordinator\cust.py claude`. Never rename or move it.
+- `gui.py` — launched by `gui.vbs` and by the GUI's "Relaunch as Admin".
+- `coordinator.py` — the main CLI, referenced in docs and in hints that `cust.py` prints.
+
+Every other module runs as `python -m core.<name>` (the GUI starts browsers with
+`-m core.browser`). **Edit `core/` and `guiapp/`, never the root entry points.**
 
 ```
 core/coordinator.py   orchestration: detect -> metric -> proxies -> browser/serve -> cleanup

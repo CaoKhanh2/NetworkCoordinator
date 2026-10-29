@@ -1,328 +1,326 @@
 # NetworkCoordinator
 
-Định tuyến mạng **theo từng ứng dụng** trên Windows khi máy nối **đồng thời LAN và Wi-Fi**:
+Per-application network routing on Windows when the machine is connected to **LAN and Wi-Fi at the same time**:
 
-- **Một trình duyệt riêng** đi Internet qua **Wi-Fi (mạng CUS)** — qua SOCKS5 proxy.
-- **Các CLI/dev tool bạn chọn** (Claude Code, Codex, git, curl...) đi Internet qua **CUS** — qua HTTP proxy, chạy trong một **"CUST shell"** riêng.
-- **Mọi thứ còn lại** (app khác, **database**, **web/API nội bộ**) vẫn đi qua **LAN / mạng công ty (LGIT)**.
+- **A dedicated browser** reaches the Internet over **Wi-Fi (the CUS network)** through a SOCKS5 proxy.
+- **CLI/dev tools you choose** (Claude Code, Codex, git, curl...) reach the Internet over **CUS** through an HTTP proxy, inside a **CUST shell**.
+- **Everything else** (other apps, **databases**, **internal web/API**) keeps using the **corporate LAN (LGIT)**.
 
-Cơ chế: proxy local **bind outbound socket vào source IP của card Wi-Fi**. Client (trình duyệt / CLI) được trỏ vào proxy nên traffic của nó đi ra Wi-Fi; phần còn lại của máy không bị ảnh hưởng. Có **hai listener**:
+How it works: a local proxy **binds its outbound socket to the Wi-Fi adapter's source IP**. Clients pointed at the proxy leave via Wi-Fi; the rest of the machine is untouched. There are **two listeners**:
 
-| Listener | Cổng | Dùng cho | Vì sao |
+| Listener | Port | Used by | Why |
 |---|---|---|---|
-| SOCKS5 | 1080 | Trình duyệt (Chrome/Edge) | Chromium remote-DNS qua SOCKS |
-| HTTP CONNECT | 1081 | Claude Code, Codex, git, curl... | Các tool này **chỉ đọc `HTTP_PROXY`/`HTTPS_PROXY`**, **không hỗ trợ SOCKS** (Claude Code), hoặc SOCKS5 không ổn định trên Windows (Codex) |
+| SOCKS5 | 1080 | Browsers (Chrome/Edge) | Chromium does remote DNS over SOCKS |
+| HTTP CONNECT | 1081 | Claude Code, Codex, git, curl... | These tools **only read `HTTP_PROXY`/`HTTPS_PROXY`**. Claude Code has **no SOCKS support**, and SOCKS5 is unreliable for Codex on Windows |
 
-> ⚠️ **Máy do công ty quản lý:** hãy **xin phép IT trước khi dùng**. Tool chạy dạng **script `.py` minh bạch** để IT đọc/audit/whitelist. Không đóng gói `.exe`, không né tránh phần mềm bảo mật. EDR vẫn có thể ghi nhận hành vi mạng của `python.exe` — đó là điều bình thường, tool không tìm cách che giấu.
+> **Company-managed machine:** ask IT before using this. The tool ships as **plain `.py` scripts** that IT can read, audit and whitelist. It is not packaged as an `.exe` and does not try to evade security software. EDR may log the network activity of `python.exe`; that is expected and the tool does not hide it.
 
 ---
 
-## 0. Cách nhanh nhất — GUI (`gui.py`)
+## Quick Start
 
-Không cần nhớ lệnh terminal: chạy giao diện desktop (Tkinter, có sẵn trong Python):
-
-```bash
-.venv\Scripts\pythonw.exe gui.py
-```
-
-GUI cho: trạng thái LAN/Wi-Fi IP + proxy sống, sửa nhanh vài trường `config.yaml` (SSID, mật khẩu, trình duyệt, ẩn danh, ưu tiên LAN), nút **Khởi động (mở browser)** / **Khởi động (serve)** / **Dừng**, và nút mở **CUST Shell / Claude / Codex / kiểm tra egress**.
-
-**Chạy trình duyệt song song với Claude Code / Codex:** dùng chế độ **Serve** (chỉ chạy 2 proxy, không tự mở browser) rồi bấm **"Mở trình duyệt (thường)"** hoặc **"Mở trình duyệt (ẩn danh)"** — mỗi lần bấm mở một cửa sổ `browser.py` độc lập, không gắn vòng đời với proxy của GUI, nên đóng browser đó **không** làm dừng proxy hay ngắt claude/codex đang chạy. Có thể bấm nhiều lần để mở nhiều cửa sổ (thường + ẩn danh cùng lúc). Trình duyệt dùng loại (Chrome/Edge) đang chọn ở "Cấu hình nhanh".
-
-> Nút **"Khởi động (mở browser)"** ở trên vẫn còn (mở 1 browser gắn liền vòng đời proxy — đóng nó là dừng luôn proxy) — chỉ nên dùng khi CHỈ cần browser, không cần chạy claude/codex song song. Muốn chạy song song thì luôn dùng **Serve** + nút "Mở trình duyệt".
-
-Không có Admin: GUI vẫn chạy được (SOCKS/HTTP proxy hoạt động bình thường), chỉ `routing.prefer_lan_default` không áp dụng được — có nút **"Chạy lại với quyền Admin"** để mở lại cửa sổ mới với quyền cao hơn.
-
-## 1. Yêu cầu
-
-- **Windows 10/11**
-- **Python 3.8+** (khuyến nghị quản lý bằng [uv](https://docs.astral.sh/uv/))
-- Dependencies: `psutil`, `pyyaml` (xem `requirements.txt`)
-- **Quyền Administrator** khi bật `routing.prefer_lan_default` (xem mục 6)
-
-## 2. Cài đặt
-
-Dùng **uv** (khuyến nghị):
+### 1. Install
 
 ```bash
 cd D:\NetworkCoordinator
 uv python install 3.12
-uv sync                 # hoặc: uv sync --native-tls  nếu mạng có SSL inspection
+uv sync                 # add --native-tls if the network does SSL inspection (UnknownIssuer)
 ```
 
-> Nếu mạng công ty có **SSL inspection** (lỗi `invalid peer certificate: UnknownIssuer`), thêm cờ `--native-tls`:
-> `uv add psutil pyyaml --native-tls`
+Without uv: `python -m venv .venv` then `.venv\Scripts\pip install psutil pyyaml`.
 
-Hoặc dùng **pip** thuần:
+### 2. Use the GUI (recommended)
 
 ```bash
-python -m venv .venv
-.venv\Scripts\pip install -r requirements.txt
+.venv\Scripts\pythonw.exe gui.py      # or double-click gui.vbs
 ```
 
-## 3. Cấu hình (`config.yaml`)
+1. Check the headline at the top. It reads **"Ready: launched tools leave via CUS"** when Wi-Fi, both proxies and the default route are all correct.
+2. Click **Start serve mode** to run both proxies in the background.
+3. Use the **Launch via CUS** row: **Browser** / **Incognito** (each click opens a separate window; closing it keeps the proxies running), **CUST shell**, **Claude**, **Codex**.
+4. Click **Check egress** to confirm traffic really leaves via CUS. The result and time appear next to it.
+5. Click **Stop** (or close the window) to stop the proxies and restore the Wi-Fi metric.
 
-Tất cả tham số gộp trong `config.yaml`:
+**Settings** (SSID, Wi-Fi password, browser, incognito, keep LAN default) is collapsed by default; open it from the **Settings** button. **Start with browser** is the older mode, where one browser is tied to the proxies' lifetime (closing it stops them); use it only when you need nothing but the browser.
+
+Without Admin the GUI still works (both proxies run), but `routing.prefer_lan_default` cannot be applied. A **Relaunch as Admin** button appears in that case. If the proxies are already running in another process (for example `coordinator.py --serve` in a terminal), the GUI says so and lets you launch tools against them.
+
+### 3. Or use the terminal
+
+**Step 1 - serve mode** (terminal **Run as Administrator**, keep it open):
+
+```bash
+.venv\Scripts\python.exe coordinator.py --serve
+```
+
+**Step 2 - run Claude Code through CUS** (normal terminal, no Admin, any working directory):
+
+```bash
+D:\NetworkCoordinator\.venv\Scripts\python.exe D:\NetworkCoordinator\cust.py claude
+D:\NetworkCoordinator\.venv\Scripts\python.exe D:\NetworkCoordinator\cust.py check   # test the CUS path
+D:\NetworkCoordinator\.venv\Scripts\python.exe D:\NetworkCoordinator\cust.py shell   # shell with the proxy env set
+```
+
+### 4. (Optional) type `claude` from anywhere
+
+**Option A - a `.cmd` file** on your PATH, e.g. `C:\Users\LGIT\bin\claude.cmd`:
+
+```bat
+@echo off
+D:\NetworkCoordinator\.venv\Scripts\python.exe D:\NetworkCoordinator\cust.py claude %*
+```
+
+**Option B - PowerShell `$PROFILE`:**
+
+```powershell
+function claude { & "D:\NetworkCoordinator\.venv\Scripts\python.exe" "D:\NetworkCoordinator\cust.py" claude @args }
+```
+
+Notes:
+- Serve mode (or the GUI) must be running before you use `cust.py` / `claude`.
+- Databases and internal web/API: run them from a **normal** shell; they do not need `cust.py`.
+
+---
+
+## Requirements
+
+- **Windows 10/11**
+- **Python 3.8+** (managed with [uv](https://docs.astral.sh/uv/) recommended)
+- Dependencies: `psutil`, `pyyaml` (pinned in `pyproject.toml` / `uv.lock`)
+- **Administrator** rights when `routing.prefer_lan_default` is on (see [Why Admin](#why-admin-routing))
+
+## Configuration (`config.yaml`)
+
+All settings live in `config.yaml`:
 
 ```yaml
 wifi:
-  ssid: "VH_P1_CUST"     # SSID mạng CUS muốn dùng
-  password: ""           # để trống nếu máy đã có profile Wi-Fi; điền nếu chưa
-  interface: "Wi-Fi"     # tên adapter Wi-Fi
-  bind_ip: ""            # để trống -> tự dò IPv4 của card Wi-Fi
+  ssid: "VH_P1_CUST"     # CUS network SSID
+  password: ""           # empty if Windows already has a saved profile
+  interface: "Wi-Fi"     # Wi-Fi adapter name
+  bind_ip: ""            # empty -> detect the Wi-Fi IPv4
 
 proxy:
   listen_host: "127.0.0.1"
   listen_port: 1080          # SOCKS5 (browser)
-  http_port: 1081            # HTTP CONNECT (Claude Code / CLI tool)
-  dns_over_wifi: false       # (tùy chọn) gửi DNS ra Wi-Fi; mặc định tắt
+  http_port: 1081            # HTTP CONNECT (Claude Code / CLI tools)
+  dns_over_wifi: false       # optional: send DNS out over Wi-Fi; off by default
   dns_servers: ["1.1.1.1", "8.8.8.8"]
 
 routing:
-  prefer_lan_default: true   # ép LAN/công ty thành đường mặc định (CẦN ADMIN)
-  lan_interface: "Ethernet"  # tên card LAN công ty
-  wifi_high_metric: 700      # metric tạm đặt cho Wi-Fi
+  prefer_lan_default: true   # keep the corporate LAN as the default route (NEEDS ADMIN)
+  lan_interface: "Ethernet"  # corporate LAN adapter name
+  wifi_high_metric: 700      # temporary Wi-Fi metric
 
 browser:
   type: "chrome"         # chrome | edge
-  incognito: true        # Chrome: --incognito | Edge: --inprivate
-  path: ""               # để trống -> tự dò đường dẫn cài đặt mặc định
-  profile_dir: ""        # để trống -> tạo profile tạm, tự xóa khi thoát
+  incognito: false       # Chrome: --incognito | Edge: --inprivate
+  path: ""               # empty -> look in the default install locations
+  profile_dir: ""        # empty -> temporary profile, deleted on exit
 
-launcher:                # cho cust.py (mở CUST shell/tool)
-  shell: ""              # để trống -> tự chọn pwsh > powershell > cmd
-  no_proxy:              # dích KHÔNG đi qua proxy CUS (đi thẳng -> LGIT)
+launcher:                # for cust.py
+  shell: ""              # empty -> pwsh > powershell > cmd
+  no_proxy:              # destinations that skip the CUS proxy (go direct -> LGIT)
     - "localhost"
     - "127.0.0.1"
     - "::1"
-    - "10.0.0.0/8"       # LGIT / LAN công ty
+    - "10.0.0.0/8"       # LGIT / corporate LAN
     - "192.168.0.0/16"
-    # >>> THÊM domain suffix nội bộ công ty vào đây để web/API nội bộ đi LGIT:
-    # - ".lgit.local"
-    # - ".corp"
-  apps:                  # cho 'cust <app>'
+    - ".lginnotek.com"   # internal domain suffix -> internal web/API stays on LGIT
+  apps:                  # for 'cust <app>'
     claude: "claude"
     codex: "codex"
 ```
 
-> 🔒 `config.yaml` có thể chứa **mật khẩu Wi-Fi** → đừng commit / chia sẻ.
+> `config.yaml` may hold the **Wi-Fi password**. It is gitignored; do not commit or share it.
 
-> ⚠️ **`NO_PROXY` — hai cạm bẫy:**
-> - **KHÔNG** thêm `172.16.0.0/12` vào `no_proxy`: đó là subnet **Wi-Fi CUS** (172.16.20.x), không phải LGIT. Thêm vào sẽ khiến traffic CUS đi thẳng thay vì qua proxy.
-> - Để giữ **web/API nội bộ** trên LGIT, hãy dùng **domain suffix** (dạng `.tên`) — vì đó là cách mọi tool (curl/Node/Python) đều tôn trọng. `database` (psql/mysql/sqlcmd/JDBC) là **raw TCP**, không đọc `HTTP_PROXY` nên **tự đi LGIT**, không cần khai báo.
+> **Two `NO_PROXY` traps:**
+> - **Never** add `172.16.0.0/12` to `no_proxy`. That is the **CUS Wi-Fi** subnet (172.16.20.x), not LGIT; adding it sends CUS traffic direct instead of through the proxy.
+> - Keep **internal web/API** on LGIT with **domain suffixes** (`.name`), which every tool (curl/Node/Python) honours. **Databases** (psql/mysql/sqlcmd/JDBC) are **raw TCP**, ignore `HTTP_PROXY`, and therefore use LGIT automatically; they need no entry.
 
-## 4. Chế độ trình duyệt (như cũ)
+## Browser mode
 
-**Chạy** (mở terminal **Run as Administrator**):
+Run from a terminal opened **as Administrator**:
 
 ```bash
-cd D:\NetworkCoordinator
 .venv\Scripts\python.exe coordinator.py --config config.yaml
 ```
 
-Tool sẽ tự động:
-1. Bật radio Wi-Fi nếu đang tắt + kết nối SSID CUS (dùng password nếu cần).
-2. Nâng metric Wi-Fi → **LAN/công ty thành đường mặc định**.
-3. Chạy SOCKS5 (1080) + HTTP proxy (1081) bind vào IP Wi-Fi.
-4. Mở trình duyệt (Chrome/Edge, có thể ẩn danh) trỏ vào SOCKS5.
+The tool will:
+1. Turn the Wi-Fi radio on if it is off and connect to the CUS SSID (using the password if needed).
+2. Raise the Wi-Fi metric so the **corporate LAN stays the default route**.
+3. Start SOCKS5 (1080) and the HTTP proxy (1081), both bound to the Wi-Fi IP.
+4. Open a browser (Chrome/Edge, optionally private) pointed at SOCKS5.
 
-**Dừng:** đóng cửa sổ trình duyệt **hoặc** nhấn `Ctrl+C`. Tool **tự dọn**: đóng đúng cửa sổ nó mở, dừng proxy, **trả metric Wi-Fi về `automatic`** → máy về nguyên trạng.
+**Stop:** close the browser window **or** press `Ctrl+C`. Cleanup closes the window it opened, stops the proxies and **restores the Wi-Fi metric to `automatic`**.
 
-### Override nhanh bằng CLI
+Quick CLI overrides:
 
 ```bash
-... coordinator.py --browser edge --no-incognito
-... coordinator.py --wifi-ip 172.16.20.50     # ép cứng IP Wi-Fi
+.venv\Scripts\python.exe coordinator.py --browser edge --no-incognito
+.venv\Scripts\python.exe coordinator.py --wifi-ip 172.16.20.50     # force the Wi-Fi IP
 ```
 
-## 5. Dùng Claude Code / CLI tool qua mạng CUS
+## Claude Code and other CLI tools over CUS
 
-Ý tưởng: chạy **serve mode** để giữ 2 proxy sống, rồi mở một **CUST shell** đã cắm sẵn biến môi trường proxy — mọi tool gõ trong shell đó đi CUS; phần còn lại của máy vẫn LGIT.
-
-**Bước 1 — chạy serve mode** (terminal **Run as Administrator**), giữ mở:
+Run **serve mode** to keep both proxies up, then open a **CUST shell** with the proxy variables set. Every tool started in that shell goes via CUS; the rest of the machine stays on LGIT.
 
 ```bash
-.venv\Scripts\python.exe coordinator.py --serve
-# -> SOCKS5 127.0.0.1:1080 (browser) | HTTP 127.0.0.1:1081 (CLI), giữ đến Ctrl+C
-```
-
-**Bước 2 — mở CUST shell** (terminal thường, **không cần admin**), rồi làm việc trong đó:
-
-```bash
-.venv\Scripts\python.exe cust.py check     # test: fetch ipify qua proxy -> egress CUS
-.venv\Scripts\python.exe cust.py shell      # mở shell đã cắm HTTP_PROXY/HTTPS_PROXY/NO_PROXY
-# Trong CUST shell:
-claude                                       # Claude Code chạy qua CUS
-codex
-curl https://api.ipify.org
-```
-
-Cách khác không cần mở shell riêng:
-
-```bash
-.venv\Scripts\python.exe cust.py claude              # chạy app trong launcher.apps
+.venv\Scripts\python.exe coordinator.py --serve      # Admin terminal, keep it open
+.venv\Scripts\python.exe cust.py check               # fetch ipify through the proxy
+.venv\Scripts\python.exe cust.py shell               # shell with HTTP_PROXY/HTTPS_PROXY/NO_PROXY set
+.venv\Scripts\python.exe cust.py claude              # run an app from launcher.apps
 .venv\Scripts\python.exe cust.py run -- curl https://api.ipify.org
-.venv\Scripts\python.exe cust.py env                 # in các dòng set biến để source tay
+.venv\Scripts\python.exe cust.py env                 # print the variable lines to set by hand
 ```
 
-> `cust.py` là **env theo từng tiến trình** — chỉ cây tiến trình con đi CUS, đóng shell là hết. Không đụng cấu hình hệ thống, không cần admin (chỉ `coordinator --serve` cần admin cho việc đổi metric).
+`cust.py` sets environment variables **per process tree**: only its children use CUS, and closing the shell ends it. It changes no system settings and needs no Admin (only `coordinator --serve` needs Admin, for the metric).
 
-### Quy tắc vận hành (quan trọng)
+### Operating rule
 
-> **CUST shell = tool cần Internet** (Claude Code, Codex, git, npm...).
-> **Shell thường = việc nội bộ / DB.**
+> **CUST shell = tools that need the Internet** (Claude Code, Codex, git, npm...).
+> **Normal shell = internal work and databases.**
 
-- **Database** (psql/mysql/sqlcmd/JDBC): raw TCP, **không** đọc `HTTP_PROXY` → **tự đi LGIT** dù chạy trong CUST shell. Chạy ở đâu cũng được.
-- **Web/API nội bộ**: cho vào `launcher.no_proxy` (domain suffix) để đi LGIT ngay cả khi gọi từ CUST shell. Tool nào **không** tôn trọng `NO_PROXY` thì nên gọi ở shell thường.
+- **Databases:** raw TCP, so they use LGIT even inside a CUST shell. Run them anywhere.
+- **Internal web/API:** add them to `launcher.no_proxy` (domain suffix) so they use LGIT even from a CUST shell. Call tools that ignore `NO_PROXY` from a normal shell.
 
-### Đăng nhập Claude Code / Codex (OAuth)
+### Signing in to Claude Code / Codex (OAuth)
 
-Trang đăng nhập mở ở **trình duyệt mặc định** của máy (đang trên **LAN**, có thể bị chặn). Hai cách xử lý:
+The sign-in page opens in the machine's **default browser**, which is on the **LAN** and may be blocked. Either:
 
-- **(a)** Dùng API key để bỏ qua OAuth: đặt `ANTHROPIC_API_KEY` trong CUST shell trước khi chạy `claude`.
-- **(b)** Copy URL đăng nhập mà CLI in ra, **dán vào cửa sổ trình duyệt CUS** (do `coordinator` mở) để hoàn tất — callback `127.0.0.1` vẫn chạy đúng (đã nằm trong `NO_PROXY`).
+- **(a)** Use an API key to skip OAuth: set `ANTHROPIC_API_KEY` in the CUST shell before running `claude`.
+- **(b)** Copy the sign-in URL the CLI prints and paste it into the **CUS browser window**. The `127.0.0.1` callback still works (it is in `NO_PROXY`).
 
-> Ưu điểm: traffic qua CUS **không bị SSL-inspection của LGIT** nên Claude Code **không cần** `NODE_EXTRA_CA_CERTS`.
+> Bonus: traffic over CUS is **not SSL-inspected by LGIT**, so Claude Code does **not** need `NODE_EXTRA_CA_CERTS`.
 
-## 6. Tại sao cần quyền Admin (về `routing`)
+## Why Admin (routing)
 
-Khi Wi-Fi CUS vừa kết nối, Windows thường **tự chọn Wi-Fi làm đường mặc định** (interface metric thấp hơn). Khi đó **mọi app sẽ đi ra CUS** — ngược với mong muốn.
+Right after CUS Wi-Fi connects, Windows usually **makes Wi-Fi the default route** (lower interface metric). Then **every app goes out via CUS**, which is the opposite of what we want.
 
-Để "app khác → công ty, chỉ client-proxy → CUS", **LAN phải là đường mặc định**. Tool đạt điều này bằng cách **tạm nâng interface metric của Wi-Fi** (đảo ngược được, tự trả về khi thoát). Thao tác đổi metric **cần quyền Administrator**.
+For "other apps -> LGIT, proxied clients -> CUS", the **LAN must be the default route**. The tool does this by **temporarily raising the Wi-Fi interface metric** (reversible, restored on exit). Changing the metric **requires Administrator**.
 
-Nếu chạy không có admin: tool cảnh báo và bỏ qua bước này — lúc đó app khác có thể vẫn đi CUS (client-proxy thì vẫn đúng CUS).
+Without Admin the tool warns and skips this step; other apps may then still use CUS (proxied clients are still correct).
 
-> Tool **KHÔNG** sửa default gateway hay route table thủ công. Chỉ điều chỉnh độ ưu tiên interface (metric), và khôi phục khi thoát.
+> The tool **never** edits the default gateway or the route table. It only adjusts interface priority (the metric) and restores it on exit.
 
-## 7. Kiểm chứng đang chạy đúng
+## Verify it works
 
-- App thường (mặc định) đi LAN:
+- Normal apps use the LAN:
   ```bash
   .venv\Scripts\python.exe -c "import socket; s=socket.socket(); s.connect(('1.1.1.1',443)); print(s.getsockname()[0])"
   ```
-  → in ra IP **LAN** (vd `10.114.119.x`).
-- CLI/browser qua proxy đi Wi-Fi: chạy `cust.py check`, hoặc trong CUST shell `curl https://api.ipify.org`. Bằng chứng chắc chắn nhất là `netstat`:
+  This prints the **LAN** IP (e.g. `10.114.119.x`).
+- Proxied CLI/browser traffic uses Wi-Fi: run `cust.py check`, or `curl https://api.ipify.org` in a CUST shell. The strongest evidence is `netstat`:
   ```bash
   netstat -ano | findstr :443
-  #   kết nối CLI/browser proxy -> Local Address = 172.16.20.x (CUS)
-  #   kết nối DB / app khác      -> Local Address = 10.114.x    (LGIT)
+  #   proxied CLI/browser connections -> Local Address = 172.16.20.x (CUS)
+  #   DB / other app connections      -> Local Address = 10.114.x    (LGIT)
   ```
-- Bảng route **không** bị sửa thủ công (`route print` trước/sau giống nhau, trừ metric tự khôi phục).
+- The route table is **not** edited (`route print` before and after match, apart from the metric, which is restored).
 
-## 8. Lưu ý quan trọng
+## Important notes
 
-- **DNS/Internet ngoài qua mạng công ty có thể bị giới hạn.** Khi LAN là mặc định, app **không** đi qua proxy sẽ dùng DNS công ty — có thể chặn/timeout với tên miền ngoài (chính sách công ty, **không** phải lỗi tool). App nào cần Internet mở thì trỏ vào proxy CUS (browser: `socks5://127.0.0.1:1080`; CLI: `HTTP_PROXY=http://127.0.0.1:1081` qua `cust.py`).
-- **DNS của proxy:** hiện resolve qua resolver hệ thống (khi Wi-Fi lên, DNS của Wi-Fi thường trả lời được). Nếu thấy resolve chậm/sai trong CUST shell, bật `proxy.dns_over_wifi: true` để gửi DNS ra Wi-Fi tới `dns_servers`.
-- **Tự hồi phục khi Wi-Fi rớt.** Coordinator giám sát Wi-Fi mỗi ~5 giây, **tự kết nối lại** + **cập nhật IP mới cho cả 2 proxy ngay** (không restart). Trình duyệt/CLI báo lỗi tạm vài giây rồi tự chạy lại.
-- **IP Wi-Fi đổi theo DHCP:** proxy đọc IP hiện tại động qua một callable nên IP đổi không cần restart.
-- **DNS của trình duyệt:** Chromium với `socks5://` mặc định **remote DNS** → DNS trình duyệt cũng đi Wi-Fi.
+- **Outside DNS/Internet over the corporate network may be restricted.** With the LAN as default, apps **not** using the proxy use the corporate DNS, which may block or time out on outside names. That is company policy, **not** a tool bug. Point apps that need the open Internet at the CUS proxy (browser: `socks5://127.0.0.1:1080`; CLI: `HTTP_PROXY=http://127.0.0.1:1081` via `cust.py`).
+- **Proxy DNS:** names resolve through the system resolver (with Wi-Fi up, Wi-Fi's DNS usually answers). If resolution is slow or wrong in a CUST shell, set `proxy.dns_over_wifi: true` to send DNS out over Wi-Fi to `dns_servers`.
+- **Self-healing when Wi-Fi drops.** The coordinator checks Wi-Fi every ~5 s, **reconnects**, and **updates both proxies to the new IP immediately** (no restart). Clients see errors for a few seconds, then recover.
+- **DHCP IP changes:** the proxies read the current IP through a callable, so an IP change needs no restart.
+- **Browser DNS:** Chromium with `socks5://` uses **remote DNS** by default, so browser DNS also goes over Wi-Fi.
 
-## 9. Xử lý sự cố
+## Troubleshooting
 
-| Triệu chứng | Nguyên nhân & cách xử lý |
+| Symptom | Cause and fix |
 |---|---|
-| `cust.py` báo `khong ket noi duoc HTTP proxy 127.0.0.1:1081` | Chưa chạy `coordinator.py --serve` (hoặc đã Ctrl+C). Mở serve mode ở terminal admin rồi thử lại. |
-| Claude Code / Codex vẫn không ra được mạng trong CUST shell | Đảm bảo chạy qua `cust.py` (đã cắm `HTTP_PROXY`). Nhớ: các tool này **không dùng SOCKS** — phải qua HTTP proxy 1081, không phải 1080. |
-| Web/API nội bộ bị lỗi khi gọi từ CUST shell | Chưa nằm trong `launcher.no_proxy` → đang bị đẩy qua proxy CUS. Thêm domain suffix nội bộ vào `no_proxy`, hoặc gọi ở shell thường. |
-| `ERR_PROXY_CONNECTION_FAILED` trên trình duyệt | Proxy chưa chạy. Dùng `coordinator.py` (tự bật proxy) thay vì chạy `browser.py` một mình. |
-| `WinError 10048 ... bind ... 1080/1081` | Cổng đang bận (tool cũ còn chạy). Đóng tiến trình cũ hoặc đổi `proxy.listen_port` / `proxy.http_port`. |
-| `netsh connect ... 0x80342002` | Radio Wi-Fi đang tắt (Software Off). Tool **tự bật lại**; nếu không được, bật Wi-Fi trong Quick Settings. |
-| Mạng CUS rớt giữa chừng | Tool **tự nối lại + cập nhật IP** (giám sát mỗi ~5s). Nếu rớt liên tục: kiểm tín hiệu, hoặc điền `wifi.password` để tự tạo lại profile. |
-| App khác vẫn đi CUS | Chưa chạy bằng quyền **Administrator** → không đổi được metric. Mở lại terminal as Admin. |
-| `UnicodeEncodeError` / `cp1252` | Console cũ. Thông báo runtime đã để ASCII-only; nếu tự sửa code, tránh ký tự có dấu trong `print()`. |
-| Cài dep lỗi SSL (`UnknownIssuer`) | Mạng có SSL inspection → dùng `uv ... --native-tls`. |
+| `cust.py` says it cannot connect to the HTTP proxy `127.0.0.1:1081` | Serve mode is not running (or was stopped). Start `coordinator.py --serve` in an Admin terminal, or start serve mode in the GUI. |
+| Claude Code / Codex still cannot reach the Internet in a CUST shell | Make sure it was started via `cust.py` (which sets `HTTP_PROXY`). These tools **do not use SOCKS**: they need port 1081, not 1080. |
+| Internal web/API fails from a CUST shell | It is not in `launcher.no_proxy`, so it is being sent through the CUS proxy. Add its domain suffix to `no_proxy`, or call it from a normal shell. |
+| `ERR_PROXY_CONNECTION_FAILED` in the browser | The proxy is not running. Use `coordinator.py` or the GUI (which start the proxies) instead of running `core.browser` on its own. |
+| `WinError 10048 ... bind ... 1080/1081` | The port is busy (an old instance is still running). Stop it, or change `proxy.listen_port` / `proxy.http_port`. |
+| `netsh connect ... 0x80342002` | The Wi-Fi radio is off (Software Off). The tool **turns it back on**; if that fails, enable Wi-Fi in Quick Settings. |
+| CUS drops mid-session | The tool **reconnects and updates the IP** (checked every ~5 s). If it keeps dropping, check the signal, or fill in `wifi.password` so the profile can be recreated. |
+| Other apps still go via CUS | Not running as **Administrator**, so the metric could not change. Reopen the terminal as Admin, or use **Relaunch as Admin** in the GUI. |
+| `UnicodeEncodeError` / `cp1252` | Old console codepage. Runtime messages are ASCII-only; if you edit the code, avoid accented characters in `print()`. |
+| Installing dependencies fails with SSL (`UnknownIssuer`) | The network does SSL inspection: use `uv ... --native-tls`. |
 
-## 10. Cấu trúc thư mục
+## Project layout
 
-Logic thật nằm trong 2 package **`core/`** (mạng: proxy, dò adapter, browser, orchestration) và **`guiapp/`** (giao diện Tkinter). Các file cùng tên ở **thư mục gốc** (`coordinator.py`, `cust.py`, `browser.py`, `proxy.py`, `httpproxy.py`, `netdetect.py`, `gui.py`) chỉ là **"lối vào" mỏng** (vài dòng, re-export + gọi `main()`) — giữ để mọi lệnh/shortcut cũ (`python coordinator.py`, `python cust.py claude`, file `.cmd`, hàm PowerShell `$PROFILE`...) tiếp tục chạy y nguyên, không cần sửa gì bên ngoài repo.
+The real logic lives in two packages: **`core/`** (networking) and **`guiapp/`** (the Tkinter GUI). Three thin entry points stay at the repo root so existing commands and shortcuts keep working.
 
 ```
 D:\NetworkCoordinator\
-├── core\                      # package logic mạng — import bằng `from core import coordinator, ...`
-│   ├── coordinator.py            # orchestration: detect -> (metric) -> proxy(s) -> browser/serve -> cleanup
-│   ├── proxy.py                  # SOCKS5 proxy + open_upstream (bind outbound vào source IP Wi-Fi)
-│   ├── httpproxy.py              # HTTP CONNECT + absolute-form proxy (cho Claude Code / CLI) — dùng chung open_upstream
-│   ├── cust.py                   # launcher: mở CUST shell/tool cắm sẵn HTTP_PROXY (không cần admin)
-│   ├── netdetect.py              # dò adapter/IP, connect Wi-Fi, bật radio, đổi/khôi phục metric
-│   └── browser.py                # launch Chrome/Edge với proxy + profile riêng (+ ẩn danh)
-├── guiapp\                    # package giao diện Tkinter — xem mục 0
-│   ├── app.py                    # cửa sổ chính (App), chỉ lo dựng UI + nối các phần dưới lại
-│   ├── controller.py              # ProxyController/StatusPoller (chạy coordinator.run() nền) + đường dẫn
-│   └── config_editor.py          # sửa nhanh vài trường config.yaml không phá comment/bố cục file
-├── coordinator.py             # lối vào mỏng -> core/coordinator.py
-├── gui.py                     # lối vào mỏng -> guiapp/app.py
-├── proxy.py                   # lối vào mỏng -> core/proxy.py
-├── httpproxy.py               # lối vào mỏng -> core/httpproxy.py
-├── cust.py                    # lối vào mỏng -> core/cust.py
-├── netdetect.py               # lối vào mỏng -> core/netdetect.py
-├── browser.py                 # lối vào mỏng -> core/browser.py
-├── config.yaml                # cấu hình gộp (có thể chứa mật khẩu — không chia sẻ)
-├── requirements.txt           # psutil, pyyaml
-├── pyproject.toml             # cho uv
+├── core\
+│   ├── coordinator.py     # orchestration: detect -> metric -> proxies -> browser/serve -> cleanup
+│   ├── proxy.py           # SOCKS5 proxy + open_upstream (binds outbound to the Wi-Fi source IP)
+│   ├── httpproxy.py       # HTTP CONNECT + absolute-form proxy (for CLI tools), reuses open_upstream
+│   ├── cust.py            # CUST shell/tool launcher with HTTP_PROXY set (no Admin)
+│   ├── netdetect.py       # adapter/IP discovery, Wi-Fi connect, radio enable, metric set/restore
+│   └── browser.py         # launch Chrome/Edge with the proxy and a separate profile
+├── guiapp\
+│   ├── app.py             # main window: builds the UI and wires the parts together
+│   ├── controller.py      # ProxyController / StatusPoller (runs coordinator.run() in the background)
+│   └── config_editor.py   # edits a few config.yaml fields without destroying comments or layout
+├── coordinator.py         # entry point -> core/coordinator.py (main CLI)
+├── cust.py                # entry point -> core/cust.py (keep: external shortcuts call this path)
+├── gui.py                 # entry point -> guiapp/app.py (used by gui.vbs and "Relaunch as Admin")
+├── gui.vbs                # starts the GUI without a console window
+├── config.yaml            # all settings (may hold the Wi-Fi password; gitignored)
+├── pyproject.toml, uv.lock
+├── PRODUCT.md             # product context for design work
 └── README.md
 ```
 
-## 11. Chạy từng module độc lập (debug)
+## Run one module on its own (debugging)
 
 ```bash
-.venv\Scripts\python.exe netdetect.py                          # in IP Wi-Fi/LAN, SSID
-.venv\Scripts\python.exe proxy.py --bind-ip 172.16.20.50       # chỉ chạy SOCKS5
-.venv\Scripts\python.exe httpproxy.py --bind-ip 172.16.20.50   # chỉ chạy HTTP proxy
-.venv\Scripts\python.exe browser.py --browser chrome --incognito
-.venv\Scripts\python.exe coordinator.py --serve                # 2 proxy + monitor, không mở browser
+.venv\Scripts\python.exe -m core.netdetect                          # print Wi-Fi/LAN IP, SSID
+.venv\Scripts\python.exe -m core.proxy --bind-ip 172.16.20.50       # SOCKS5 only
+.venv\Scripts\python.exe -m core.httpproxy --bind-ip 172.16.20.50   # HTTP proxy only
+.venv\Scripts\python.exe -m core.browser --browser chrome --incognito
+.venv\Scripts\python.exe coordinator.py --serve                     # both proxies + monitor, no browser
 ```
 
-> ⚠️ `browser.py` / `httpproxy.py` chạy **một mình** chỉ *mở client* hoặc *listener*; chúng **không** tự lo phần Wi-Fi/metric. Muốn dùng đầy đủ thì chạy `coordinator.py` (browser mode) hoặc `coordinator.py --serve` (cho CLI).
+> Run on their own, `core.browser` and `core.httpproxy` only open a client or a listener; they do **not** handle Wi-Fi or the metric. For the full flow use `coordinator.py` (browser mode) or `coordinator.py --serve` (CLI tools).
 
-> 🛠️ **Sửa code:** logic thật nằm trong `core/<tên>.py` (và `guiapp/` cho GUI) — sửa ở đó. Các file cùng tên ở gốc chỉ là lối vào mỏng, không có logic để sửa (xem mục 10).
+## Running on another Windows machine
 
-## 12. Chạy trên một máy Windows khác
+Possible, but **Windows only**, and it needs a few setup steps.
 
-**Được**, nhưng chỉ trên **máy Windows** và phải làm vài bước setup — không copy nguyên xi là chạy.
+### Why Windows only
 
-### Vì sao chỉ Windows
-`netdetect.py` dùng toàn công cụ Windows, không có bản tương đương sẵn trên hệ khác:
-- `netsh wlan` (nối Wi-Fi, xem SSID, tạo profile)
-- PowerShell + **WinRT Radio API** (bật lại radio khi Software Off)
-- `Set-NetIPInterface` / `Find-NetRoute` (đổi/khôi phục metric)
-- `ctypes.windll.shell32.IsUserAnAdmin()` (kiểm tra quyền admin)
+`core/netdetect.py` relies on Windows tools with no direct equivalent elsewhere:
+- `netsh wlan` (connect Wi-Fi, read SSID, create profiles)
+- PowerShell + the **WinRT Radio API** (turn the radio back on after Software Off)
+- `Set-NetIPInterface` / `Find-NetRoute` (set/restore the metric)
+- `ctypes.windll.shell32.IsUserAnAdmin()` (Admin check)
 
-→ Mang sang **macOS/Linux sẽ không chạy** trừ khi viết lại `netdetect.py`.
-
-### Các bước
+### Steps
 
 ```bash
-# 1. Copy FILE NGUỒN (KHÔNG copy thư mục .venv — đường dẫn tuyệt đối sẽ hỏng):
-#    coordinator.py  proxy.py  httpproxy.py  cust.py  netdetect.py  browser.py
-#    config.yaml  requirements.txt  pyproject.toml
+# 1. Copy the source (NOT the .venv folder; its absolute paths would break):
+#    core\  guiapp\  coordinator.py  cust.py  gui.py  gui.vbs  config.yaml  pyproject.toml  uv.lock
 
-# 2. Tạo venv mới + cài dep trên máy đích
-python -m venv .venv
-.venv\Scripts\python.exe -m pip install -r requirements.txt
-#   Nếu mạng có SSL inspection (UnknownIssuer): uv add psutil pyyaml --native-tls
+# 2. Create the environment on the target machine
+uv sync                                   # or: python -m venv .venv && .venv\Scripts\pip install psutil pyyaml
 
-# 3. Dò tên adapter / IP / SSID trên máy mới
-.venv\Scripts\python.exe netdetect.py
-netsh wlan show interfaces        # xem đúng tên ở dòng "Name"
+# 3. Find the adapter name / IP / SSID on the new machine
+.venv\Scripts\python.exe -m core.netdetect
+netsh wlan show interfaces                # the exact name is on the "Name" line
 
-# 4. Sửa config.yaml cho máy này (bảng dưới), rồi chạy (ADMIN nếu prefer_lan_default)
+# 4. Edit config.yaml for this machine (table below), then run (as Admin if prefer_lan_default)
 .venv\Scripts\python.exe coordinator.py --config config.yaml
 ```
 
-### Trong `config.yaml` cần chỉnh theo máy mới
-
-| Khóa | Lý do phải đổi |
+| Key | Why it may need changing |
 |---|---|
-| `wifi.ssid` | SSID Wi-Fi đích ở máy/nơi đó |
-| `wifi.password` | Nếu máy mới **chưa từng** nối SSID này → phải điền để tool tự tạo profile |
-| `wifi.interface` | Mặc định `"Wi-Fi"`; máy khác có thể là `"WiFi"`, `"Wi-Fi 2"`... → lấy từ `netsh wlan show interfaces` |
-| `routing.lan_interface` | Tên card LAN; mặc định `"Ethernet"` |
-| `routing.wifi_high_metric` | 700 thường ổn; chỉ chỉnh nếu LAN chưa thành default route |
-| `launcher.no_proxy` | Thêm domain suffix nội bộ của công ty để web/API nội bộ đi LGIT |
+| `wifi.ssid` | The target Wi-Fi SSID at that site |
+| `wifi.password` | Required if the machine has **never** joined this SSID, so the tool can create the profile |
+| `wifi.interface` | Default `"Wi-Fi"`; other machines may use `"WiFi"`, `"Wi-Fi 2"`... (see `netsh wlan show interfaces`) |
+| `routing.lan_interface` | LAN adapter name; default `"Ethernet"` |
+| `routing.wifi_high_metric` | 700 is usually fine; change it only if the LAN does not become the default route |
+| `launcher.no_proxy` | Add the company's internal domain suffixes so internal web/API stays on LGIT |
 
-### Điều kiện & cạm bẫy
+### Requirements and traps
 
-- Máy mới phải **có card Wi-Fi** (và Ethernet nếu muốn tách 2 luồng). Không có radio Wi-Fi → `enable_wifi_radio` báo lỗi.
-- Cần **quyền Administrator** nếu để `prefer_lan_default: true`. Không admin thì tool vẫn chạy nhưng chỉ cảnh báo, app khác có thể vẫn đi Wi-Fi.
-- ⚠️ **Windows không phải tiếng Anh:** code đọc output `netsh` bằng từ khóa tiếng Anh (`Software`, `On/Off`, `Name`, `SSID`). Windows ngôn ngữ khác có thể làm phần parse này sai → phải sửa `netdetect.py`.
-- **Chrome/Edge** phải được cài (tool tự dò ở đường dẫn cài mặc định; hoặc điền `browser.path`).
+- The machine needs a **Wi-Fi adapter** (and Ethernet to split the two paths). Without a Wi-Fi radio, `enable_wifi_radio` fails.
+- **Administrator** is needed when `prefer_lan_default: true`. Without it the tool still runs but only warns; other apps may still use Wi-Fi.
+- **Non-English Windows:** the code parses `netsh` output using English keywords (`Software`, `On/Off`, `Name`, `SSID`). Other display languages can break this parsing, which then needs changes in `core/netdetect.py`.
+- **Chrome or Edge** must be installed (found in the default install paths, or set `browser.path`).

@@ -1,5 +1,5 @@
-"""Sua nhanh vai truong trong config.yaml (giu nguyen comment/bo cuc file goc
-bang cach thay the tai cho tren van ban thay vi parse+dump lai YAML).
+"""Quick edits to a few config.yaml fields. Values are replaced in place in the
+text instead of parsing and re-dumping the YAML, so comments and layout survive.
 """
 
 import re
@@ -12,7 +12,7 @@ def _patch_scalar(text, key, value, quoted):
     pattern = re.compile(r'^(\s*%s:\s*)(?:"[^"]*"|\'[^\']*\'|[^\s#]+)' % re.escape(key), re.MULTILINE)
     new_text, n = pattern.subn(lambda m: m.group(1) + rendered, text, count=1)
     if n == 0:
-        raise RuntimeError("Khong tim thay khoa '%s' trong config.yaml" % key)
+        raise RuntimeError("Key '%s' not found in config.yaml" % key)
     return new_text
 
 

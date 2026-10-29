@@ -1,46 +1,55 @@
-"""guiapp/app.py - cua so Tkinter chinh cua NetworkCoordinator.
+"""guiapp/app.py - the main NetworkCoordinator Tkinter window.
 
-Bao boc core.coordinator (proxy SOCKS5+HTTP, browser/serve mode) va core.cust
-(mo CUST shell/app di qua HTTP proxy) trong 1 cua so desktop: nut bam
-Start/Stop, trang thai LAN/Wi-Fi IP + proxy live, sua nhanh vai truong
-config.yaml, nut mo trinh duyet thuong/an danh CHAY SONG SONG voi CUST shell /
-claude / codex (moi nut mo 1 cua so browser.py doc lap, khong gan vong doi voi
-proxy cua GUI), va nut mo CUST shell / chay claude / chay codex / kiem tra
-egress.
+Wraps core.coordinator (SOCKS5 + HTTP proxies) and core.cust (tools launched
+through the HTTP proxy). Layout, top to bottom:
+  - Status band: a one-line headline ("safe to launch tools via CUS?") plus
+    facts: LAN/Wi-Fi IP, SSID, default route, proxy ports, Admin, egress.
+  - Proxies row: "Start serve mode" (primary), Stop, "Start with browser"
+    (secondary; its browser window is tied to the proxies' lifetime), Settings.
+  - "Launch via CUS" row: Browser / Incognito (each an independent
+    `python -m core.browser` process), CUST shell, Claude, Codex.
+  - Collapsible Settings: a few config.yaml fields.
+  - Tabbed area: the Log, plus one tab per browser opened from the GUI.
 
-Khuyen dung dung che do "Serve" (chi chay 2 proxy, khong tu mo browser) khi
-muon vua mo trinh duyet vua chay claude/codex song song: che do "mo browser" o
-tren chi mo 1 cua so browser GAN LIEN vong doi proxy - dong no la dung proxy
-luon, anh huong ca claude/codex dang chay nho HTTP proxy.
+Start does NOT ask for Admin: without it the proxies still work, only
+routing.prefer_lan_default is skipped (a warning is shown). A separate
+"Relaunch as Admin" button appears when the window is not elevated.
 
-Phan "backend" (duong dan, ProxyController, StatusPoller, SimpleCli) nam o
-guiapp/controller.py; phan sua config.yaml nam o guiapp/config_editor.py. File
-nay chi dung lo xay UI va noi cac phan do lai voi nhau.
+Paths, ProxyController, StatusPoller and SimpleCli live in guiapp/controller.py;
+config.yaml editing lives in guiapp/config_editor.py. Tkinter ships with Python,
+so no extra packages are needed (nothing to fetch through SSL inspection).
 
-Dung Tkinter (co san trong Python, khong can cai them goi -> khong dung phai
-SSL inspection cua mang cong ty). GUI KHONG tu xin quyen Admin khi Start (giong
-coordinator.py: neu thieu Admin thi chi canh bao, van chay duoc SOCKS/HTTP
-proxy, chi la routing.prefer_lan_default se khong ap dung duoc). Co nut rieng
-de chay lai voi quyen Admin neu muon.
-
-Chay qua file goc o thu muc du an (khong chay truc tiep file nay):
-  .venv/Scripts/pythonw.exe gui.py   (khuyen dung, khong hien console rieng)
-  .venv/Scripts/python.exe gui.py    (giu console de xem thêm log song song)
+Run via the root entry point, not this file:
+  .venv/Scripts/pythonw.exe gui.py   (recommended, no console)
+  .venv/Scripts/python.exe gui.py    (keeps a console for extra log output)
 """
 
 import ctypes
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
+import time
 import tkinter as tk
+from tkinter import font as tkfont
 from tkinter import messagebox, scrolledtext, ttk
 
 from core import coordinator, netdetect
 
 from .config_editor import save_quick_config
 from .controller import BASE_DIR, CONFIG_PATH, ProxyController, SimpleCli, StatusPoller, _TeeWriter, _venv_python
+
+# Status colors, all >= 4.5:1 contrast on the ttk #f0f0f0 background.
+OK = "#0a7d00"
+WARN = "#9a4f00"
+MUTED = "#555555"
+
+
+def _reason(exc):
+    """Readable error reason (not a repr): 'File not found' instead of FileNotFoundError(2, ...)."""
+    return getattr(exc, "strerror", None) or str(exc) or type(exc).__name__
 
 
 class App(tk.Tk):
@@ -58,9 +67,19 @@ class App(tk.Tk):
         sys.stdout = _TeeWriter(self._log_queue, sys.stdout)
         sys.stderr = _TeeWriter(self._log_queue, sys.stderr)
 
-        self.cfg = coordinator.load_config(CONFIG_PATH)
+        try:
+            self.cfg = coordinator.load_config(CONFIG_PATH)
+        except Exception as exc:  # noqa: BLE001
+            # pythonw has no console -> without this dialog the GUI would vanish silently.
+            self.withdraw()
+            messagebox.showerror("NetworkCoordinator", "Could not read %s:\n%s" % (CONFIG_PATH, _reason(exc)))
+            raise SystemExit(1)
         self.controller = ProxyController(self._log_queue, self._on_controller_stopped)
-        self._closing = False
+        self._after_stop = None  # what to do once the proxies have stopped (quit / relaunch as Admin)
+        self._ports_open = False  # proxy ports are open (possibly held by another process)
+        self._stopping = False
+        self._stopped_at = 0.0
+        self._egress_busy = False
 
         self._build_ui()
         self._load_config_into_fields()
@@ -75,118 +94,131 @@ class App(tk.Tk):
     # -- UI construction ---------------------------------------------------
 
     def _build_ui(self):
-        pad = {"padx": 8, "pady": 4}
+        # Reading order: status (safe to launch tools yet?) -> start/stop proxies ->
+        # launch tools via CUS -> (Settings, hidden by default) -> Log + browser output.
+        style = ttk.Style(self)
+        head_font = tkfont.nametofont("TkDefaultFont").copy()
+        head_font.configure(size=head_font.cget("size") + 3, weight="bold")
+        style.configure("Headline.TLabel", font=head_font)
+        style.configure("Key.TLabel", foreground=MUTED)
 
-        status_frame = ttk.LabelFrame(self, text="Trang thai")
-        status_frame.pack(fill="x", **pad)
+        # -- Status band --------------------------------------------------------
+        status = ttk.Frame(self, padding=(12, 12, 12, 8))
+        status.pack(fill="x")
+        self.lbl_headline = ttk.Label(status, text="Checking network...", style="Headline.TLabel", wraplength=640)
+        self.lbl_headline.grid(row=0, column=0, columnspan=5, sticky="w", pady=(0, 8))
 
-        self.lbl_lan = ttk.Label(status_frame, text="LAN IP: ...")
-        self.lbl_lan.grid(row=0, column=0, sticky="w", padx=6, pady=2)
-        self.lbl_wifi_ip = ttk.Label(status_frame, text="Wi-Fi IP: ...")
-        self.lbl_wifi_ip.grid(row=0, column=1, sticky="w", padx=6, pady=2)
-        self.lbl_ssid = ttk.Label(status_frame, text="Wi-Fi SSID: ...")
-        self.lbl_ssid.grid(row=1, column=0, sticky="w", padx=6, pady=2)
-        self.lbl_admin = ttk.Label(status_frame, text="Quyen Admin: ...")
-        self.lbl_admin.grid(row=1, column=1, sticky="w", padx=6, pady=2)
-        self.lbl_socks = ttk.Label(status_frame, text="SOCKS5: ...")
-        self.lbl_socks.grid(row=2, column=0, sticky="w", padx=6, pady=2)
-        self.lbl_http = ttk.Label(status_frame, text="HTTP proxy: ...")
-        self.lbl_http.grid(row=2, column=1, sticky="w", padx=6, pady=2)
-        self.lbl_warn = ttk.Label(status_frame, text="", foreground="#b35c00")
-        self.lbl_warn.grid(row=3, column=0, columnspan=2, sticky="w", padx=6, pady=(0, 4))
+        def fact(row, col, key):
+            ttk.Label(status, text=key, style="Key.TLabel").grid(row=row, column=col, sticky="w", padx=(0, 8), pady=1)
+            val = ttk.Label(status, text="...", wraplength=170)
+            val.grid(row=row, column=col + 1, sticky="w", padx=(0, 16), pady=1)
+            return val
 
-        ttk.Button(status_frame, text="Chay lai voi quyen Admin", command=self._relaunch_as_admin).grid(
-            row=0, column=2, rowspan=2, padx=10, pady=2, sticky="e"
+        self.lbl_lan = fact(1, 0, "LAN IP")
+        self.lbl_wifi_ip = fact(1, 2, "Wi-Fi IP")
+        self.lbl_ssid = fact(2, 0, "Wi-Fi SSID")
+        self.lbl_route = fact(2, 2, "Default route")
+        self.lbl_socks = fact(3, 0, "SOCKS5 (%d)" % self.cfg["proxy"]["listen_port"])
+        self.lbl_http = fact(3, 2, "HTTP proxy (%d)" % self.cfg["proxy"]["http_port"])
+        self.lbl_admin = fact(4, 0, "Admin")
+        self.btn_admin = ttk.Button(status, text="Relaunch as Admin", command=self._relaunch_as_admin)
+        self.btn_admin.grid(row=4, column=4, sticky="e", pady=1)
+        self.btn_admin.grid_remove()  # shown only when the window is NOT Admin
+        self.lbl_egress = fact(5, 0, "Egress")
+        self.lbl_egress.grid_configure(columnspan=3)
+        self.lbl_egress.config(text="not checked", wraplength=420)
+        self.btn_cust_check = ttk.Button(status, text="Check egress", command=self._check_egress)
+        self.btn_cust_check.grid(row=5, column=4, sticky="e", pady=1)
+        self.lbl_warn = ttk.Label(status, text="", foreground=WARN, wraplength=600)
+        self.lbl_warn.grid(row=6, column=0, columnspan=5, sticky="w", pady=(6, 0))
+        self.lbl_warn.grid_remove()
+        status.columnconfigure(4, weight=1)
+
+        ttk.Separator(self).pack(fill="x")
+
+        # -- Proxies: serve is the primary action; browser mode is secondary ----
+        ctrl = ttk.Frame(self, padding=(12, 12, 12, 4))
+        ctrl.pack(fill="x")
+        self.btn_start_serve = ttk.Button(
+            ctrl, text="Start serve mode", default="active", command=lambda: self._start(mode="serve")
         )
-        status_frame.columnconfigure(2, weight=1)
+        self.btn_start_serve.pack(side="left")
+        self.btn_stop = ttk.Button(ctrl, text="Stop", command=self._stop)
+        self.btn_stop.pack(side="left", padx=(8, 0))
+        self.lbl_run_status = ttk.Label(ctrl, text="Stopped.")
+        self.lbl_run_status.pack(side="left", padx=(12, 0))
+        self.btn_settings = ttk.Button(ctrl, text="Settings", width=13, command=self._toggle_settings)
+        self.btn_settings.pack(side="right")
+        self.btn_start_browser = ttk.Button(
+            ctrl, text="Start with browser", command=lambda: self._start(mode="browser")
+        )
+        self.btn_start_browser.pack(side="right", padx=(0, 8))
 
-        cfg_frame = ttk.LabelFrame(self, text="Cau hinh nhanh")
-        cfg_frame.pack(fill="x", **pad)
+        # -- Launch via CUS ----------------------------------------------------
+        launch = ttk.Frame(self, padding=(12, 4, 12, 12))
+        launch.pack(fill="x")
+        ttk.Label(launch, text="Launch via CUS", style="Key.TLabel").pack(side="left", padx=(0, 12))
+        self.btn_browser_normal = ttk.Button(launch, text="Browser", command=lambda: self._open_browser(incognito=False))
+        self.btn_browser_normal.pack(side="left")
+        self.btn_browser_incognito = ttk.Button(launch, text="Incognito", command=lambda: self._open_browser(incognito=True))
+        self.btn_browser_incognito.pack(side="left", padx=(4, 0))
+        self.btn_cust_shell = ttk.Button(launch, text="CUST shell", command=lambda: self._open_console("shell"))
+        self.btn_cust_shell.pack(side="left", padx=(16, 0))
+        self.btn_cust_claude = ttk.Button(launch, text="Claude", command=lambda: self._open_console("claude"))
+        self.btn_cust_claude.pack(side="left", padx=(4, 0))
+        self.btn_cust_codex = ttk.Button(launch, text="Codex", command=lambda: self._open_console("codex"))
+        self.btn_cust_codex.pack(side="left", padx=(4, 0))
 
-        ttk.Label(cfg_frame, text="SSID:").grid(row=0, column=0, sticky="w", padx=6, pady=3)
+        # -- Settings (hidden by default, rarely changed) -----------------------
+        self.settings_frame = cfg_frame = ttk.LabelFrame(self, text="Settings", padding=(8, 4, 8, 8))
+        cell = {"sticky": "w", "padx": 4, "pady": 4}
+
+        ttk.Label(cfg_frame, text="SSID", style="Key.TLabel").grid(row=0, column=0, **cell)
         self.var_ssid = tk.StringVar()
-        ttk.Entry(cfg_frame, textvariable=self.var_ssid, width=24).grid(row=0, column=1, sticky="w", padx=6)
+        ent_ssid = ttk.Entry(cfg_frame, textvariable=self.var_ssid, width=24)
+        ent_ssid.grid(row=0, column=1, **cell)
 
-        ttk.Label(cfg_frame, text="Mat khau Wi-Fi:").grid(row=0, column=2, sticky="w", padx=6, pady=3)
+        ttk.Label(cfg_frame, text="Wi-Fi password", style="Key.TLabel").grid(row=0, column=2, **cell)
         self.var_password = tk.StringVar()
-        ttk.Entry(cfg_frame, textvariable=self.var_password, width=20, show="*").grid(row=0, column=3, sticky="w", padx=6)
+        ent_pw = ttk.Entry(cfg_frame, textvariable=self.var_password, width=20, show="*")
+        ent_pw.grid(row=0, column=3, **cell)
+        for ent in (ent_ssid, ent_pw):
+            ent.bind("<Return>", lambda _e: self._save_config())
 
-        ttk.Label(cfg_frame, text="Trinh duyet:").grid(row=1, column=0, sticky="w", padx=6, pady=3)
+        ttk.Label(cfg_frame, text="Browser", style="Key.TLabel").grid(row=1, column=0, **cell)
         self.var_browser = tk.StringVar()
         ttk.Combobox(cfg_frame, textvariable=self.var_browser, values=["chrome", "edge"], width=10, state="readonly").grid(
-            row=1, column=1, sticky="w", padx=6
+            row=1, column=1, **cell
         )
 
         self.var_incognito = tk.BooleanVar()
-        ttk.Checkbutton(cfg_frame, text="Che do an danh", variable=self.var_incognito).grid(
-            row=1, column=2, sticky="w", padx=6
+        ttk.Checkbutton(cfg_frame, text="Incognito (browser mode)", variable=self.var_incognito).grid(
+            row=1, column=2, **cell
         )
 
         self.var_prefer_lan = tk.BooleanVar()
-        ttk.Checkbutton(cfg_frame, text="Uu tien LAN mac dinh (can Admin)", variable=self.var_prefer_lan).grid(
-            row=1, column=3, sticky="w", padx=6
+        ttk.Checkbutton(cfg_frame, text="Keep LAN default (Admin)", variable=self.var_prefer_lan).grid(
+            row=1, column=3, **cell
         )
 
-        ttk.Button(cfg_frame, text="Luu cau hinh", command=self._save_config).grid(
-            row=0, column=4, rowspan=2, padx=10, sticky="e"
-        )
+        ttk.Button(cfg_frame, text="Save", command=self._save_config).grid(row=0, column=4, padx=(8, 0), sticky="e")
+        self.lbl_saved = ttk.Label(cfg_frame, text="", style="Key.TLabel")
+        self.lbl_saved.grid(row=1, column=4, padx=(8, 0), sticky="e")
         cfg_frame.columnconfigure(4, weight=1)
 
-        ctrl_frame = ttk.LabelFrame(self, text="Dieu khien")
-        ctrl_frame.pack(fill="x", **pad)
+        # -- Log + one tab per open browser, in a shared notebook ---------------
+        self.proc_notebook = ttk.Notebook(self)
+        self.proc_notebook.pack(fill="both", expand=True, padx=12, pady=(0, 12))
+        self.log_text = scrolledtext.ScrolledText(self.proc_notebook, height=8, font=("Consolas", 9), state="disabled")
+        self.proc_notebook.add(self.log_text, text="Log")
 
-        self.btn_start_browser = ttk.Button(
-            ctrl_frame, text="Khoi dong (mo browser)", command=lambda: self._start(mode="browser")
-        )
-        self.btn_start_browser.pack(side="left", padx=6, pady=6)
-
-        self.btn_start_serve = ttk.Button(
-            ctrl_frame, text="Khoi dong (serve - chi CLI)", command=lambda: self._start(mode="serve")
-        )
-        self.btn_start_serve.pack(side="left", padx=6, pady=6)
-
-        self.btn_stop = ttk.Button(ctrl_frame, text="Dung", command=self._stop)
-        self.btn_stop.pack(side="left", padx=6, pady=6)
-
-        self.lbl_run_status = ttk.Label(ctrl_frame, text="Dang dung.")
-        self.lbl_run_status.pack(side="left", padx=16)
-
-        browser_frame = ttk.LabelFrame(self, text="Mo trinh duyet song song (can proxy dang chay, khuyen dung che do Serve)")
-        browser_frame.pack(fill="x", **pad)
-
-        self.btn_browser_normal = ttk.Button(
-            browser_frame, text="Mo trinh duyet (thuong)", command=lambda: self._open_browser(incognito=False)
-        )
-        self.btn_browser_normal.pack(side="left", padx=6, pady=6)
-        self.btn_browser_incognito = ttk.Button(
-            browser_frame, text="Mo trinh duyet (an danh)", command=lambda: self._open_browser(incognito=True)
-        )
-        self.btn_browser_incognito.pack(side="left", padx=6, pady=6)
-        ttk.Label(browser_frame, text="(dung trinh duyet chon o 'Cau hinh nhanh'; moi lan bam mo 1 cua so doc lap)").pack(
-            side="left", padx=10
-        )
-
-        cust_frame = ttk.LabelFrame(self, text="Cong cu CUST (can proxy dang chay)")
-        cust_frame.pack(fill="x", **pad)
-
-        self.btn_cust_shell = ttk.Button(cust_frame, text="Mo CUST Shell", command=lambda: self._open_console("shell"))
-        self.btn_cust_shell.pack(side="left", padx=6, pady=6)
-        self.btn_cust_claude = ttk.Button(cust_frame, text="Chay Claude", command=lambda: self._open_console("claude"))
-        self.btn_cust_claude.pack(side="left", padx=6, pady=6)
-        self.btn_cust_codex = ttk.Button(cust_frame, text="Chay Codex", command=lambda: self._open_console("codex"))
-        self.btn_cust_codex.pack(side="left", padx=6, pady=6)
-        self.btn_cust_check = ttk.Button(cust_frame, text="Kiem tra egress", command=self._check_egress)
-        self.btn_cust_check.pack(side="left", padx=6, pady=6)
-
-        proc_frame = ttk.LabelFrame(self, text="Trinh duyet dang mo (tab thay vi cua so console rieng)")
-        proc_frame.pack(fill="both", **pad)
-        self.proc_notebook = ttk.Notebook(proc_frame, height=160)
-        self.proc_notebook.pack(fill="both", expand=True, padx=4, pady=4)
-
-        log_frame = ttk.LabelFrame(self, text="Nhat ky")
-        log_frame.pack(fill="both", expand=True, **pad)
-        self.log_text = scrolledtext.ScrolledText(log_frame, height=14, font=("Consolas", 9), state="disabled")
-        self.log_text.pack(fill="both", expand=True, padx=4, pady=4)
+    def _toggle_settings(self):
+        if self.settings_frame.winfo_ismapped():
+            self.settings_frame.pack_forget()
+            self.btn_settings.config(text="Settings")
+        else:
+            self.settings_frame.pack(fill="x", padx=12, pady=(0, 12), before=self.proc_notebook)
+            self.btn_settings.config(text="Hide settings")
 
     def _load_config_into_fields(self):
         self.var_ssid.set(self.cfg["wifi"]["ssid"])
@@ -198,6 +230,11 @@ class App(tk.Tk):
     # -- Config actions ------------------------------------------------------
 
     def _save_config(self):
+        if not self.var_ssid.get().strip():
+            self.lbl_saved.config(text="SSID is empty", foreground=WARN)
+            if not self.settings_frame.winfo_ismapped():
+                self._toggle_settings()
+            return False
         try:
             save_quick_config(
                 CONFIG_PATH,
@@ -208,95 +245,138 @@ class App(tk.Tk):
                 prefer_lan_default=bool(self.var_prefer_lan.get()),
             )
             self.cfg = coordinator.load_config(CONFIG_PATH)
-            self._append_log("[gui] da luu config.yaml.\n")
+            self._append_log("[gui] saved config.yaml.\n")
+            self.lbl_saved.config(text="Saved %s" % time.strftime("%H:%M"), foreground=MUTED)
+            return True
         except Exception as exc:  # noqa: BLE001
-            messagebox.showerror("Loi luu cau hinh", str(exc))
+            messagebox.showerror("Settings not saved", "Could not write config.yaml:\n%s" % _reason(exc))
+            return False
 
     def _relaunch_as_admin(self):
         if netdetect.is_admin():
-            messagebox.showinfo("Quyen Admin", "Cua so nay da chay voi quyen Admin roi.")
+            messagebox.showinfo("Relaunch as Admin", "This window is already running as Admin.")
             return
-        if not messagebox.askyesno("Chay lai voi quyen Admin", "Se mo lai GUI (cua so moi) voi quyen Admin va dong cua so hien tai. Tiep tuc?"):
+        if self.controller.is_running():
+            # os._exit skips cleanup -> stop the proxies (restore the metric) first.
+            if not messagebox.askyesno(
+                "Relaunch as Admin",
+                "Proxies are running. Stop them, clean up, and reopen the GUI as Admin?",
+            ):
+                return
+            self._after_stop = self._do_relaunch
+            self._stop()
             return
-        script = os.path.join(BASE_DIR, "gui.py")  # loi vao goc (khong phai file nay)
+        if messagebox.askyesno("Relaunch as Admin", "Open a new GUI window as Admin and close this one?"):
+            self._do_relaunch()
+
+    def _do_relaunch(self):
+        self._after_stop = None
+        script = os.path.join(BASE_DIR, "gui.py")  # root entry point (not this file)
         pythonw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
         exe = pythonw if os.path.exists(pythonw) else sys.executable
         try:
-            ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, '"%s"' % script, BASE_DIR, 0)
+            # ShellExecuteW returns <= 32 on failure, including when the user clicks "No" on UAC.
+            rc = ctypes.windll.shell32.ShellExecuteW(None, "runas", exe, '"%s"' % script, BASE_DIR, 0)
         except Exception as exc:  # noqa: BLE001
-            messagebox.showerror("Loi", "Khong nang duoc quyen Admin: %r" % exc)
+            rc, reason = 0, _reason(exc)
+        else:
+            reason = "UAC prompt was declined" if rc == 5 else "ShellExecute error %d" % rc
+        if rc <= 32:
+            messagebox.showerror("Relaunch as Admin", "Did not relaunch (%s). This window stays open." % reason)
             return
+        self.status_poller.stop()
         os._exit(0)
 
     # -- Start/stop proxy -----------------------------------------------------
 
     def _start(self, mode):
-        if self.controller.is_running():
+        if self.controller.is_running() or self._ports_open:
             return
-        self._save_config()  # dam bao proxy dung cau hinh dang hien tren form
+        if not self._save_config():  # proxies must run with the settings shown in the form
+            return
         cli = SimpleCli(serve=(mode == "serve"))
         self.controller.start(self.cfg, cli, mode)
-        self.lbl_run_status.config(text="Dang khoi dong (%s)..." % mode)
         self._refresh_controls()
 
     def _stop(self):
         if not self.controller.is_running():
             return
+        self._stopping = True
         self.controller.stop()
-        self.lbl_run_status.config(text="Dang dung...")
         self._refresh_controls()
 
     def _on_controller_stopped(self):
-        # Goi tu thread nen -> chi cham vao Tk qua after() (thread-safe).
-        self.after(0, self._after_stopped)
+        # Called from a background thread -> touch Tk only via after() (thread-safe).
+        try:
+            self.after(0, self._after_stopped)
+        except (RuntimeError, tk.TclError):
+            pass  # window already closed (e.g. the 10 s cleanup wait expired)
 
     def _after_stopped(self):
-        self.lbl_run_status.config(text="Dang dung.")
+        # Ports just closed; don't wait for the poller (up to 4 s) -> avoids a false "another process".
+        self._ports_open = False
+        self._stopping = False
+        self._stopped_at = time.time()
         self._refresh_controls()
-        if self._closing:
-            self.destroy()
+        if self._after_stop:
+            self._after_stop()
 
     def _refresh_controls(self):
         running = self.controller.is_running()
-        self.btn_start_browser.config(state="disabled" if running else "normal")
-        self.btn_start_serve.config(state="disabled" if running else "normal")
+        external = self._ports_open and not running  # e.g. coordinator.py --serve in another terminal
+        can_launch = running or external
+        start_state = "disabled" if can_launch else "normal"
+        self.btn_start_browser.config(state=start_state)
+        self.btn_start_serve.config(state=start_state)
         self.btn_stop.config(state="normal" if running else "disabled")
         for b in (
             self.btn_browser_normal, self.btn_browser_incognito,
-            self.btn_cust_shell, self.btn_cust_claude, self.btn_cust_codex, self.btn_cust_check,
+            self.btn_cust_shell, self.btn_cust_claude, self.btn_cust_codex,
         ):
-            b.config(state="normal" if running else "disabled")
+            b.config(state="normal" if can_launch else "disabled")
+        if not self._egress_busy:
+            self.btn_cust_check.config(state="normal" if can_launch else "disabled")
         if running:
-            self.lbl_run_status.config(text="Dang chay (%s)." % self.controller.mode)
+            if self._stopping:
+                self.lbl_run_status.config(text="Stopping and cleaning up...")
+            elif self._ports_open:
+                self.lbl_run_status.config(text="Running in %s mode." % self.controller.mode)
+            else:
+                self.lbl_run_status.config(text="Starting %s mode..." % self.controller.mode)
+        elif external:
+            self.lbl_run_status.config(text="Proxies run in another process; stop them there.")
+        else:
+            self.lbl_run_status.config(text="Stopped.")
 
-    # -- Trinh duyet song song --------------------------------------------------
+    # -- Independent browsers ----------------------------------------------------
 
     def _open_browser(self, incognito):
-        """Mo 1 tien trinh browser.py doc lap, khong gan voi vong dieu khien proxy
-        cua GUI (dong tab nay KHONG lam dung proxy) -> chay song song thoai mai voi
-        CUST Shell/Claude/Codex. Dung port SOCKS5 + loai trinh duyet dang cau hinh.
-        browser.py chi in vai dong log roi cho dong cua so Chrome/Edge (khong can
-        ban phim) -> nhung duoc thanh 1 tab trong GUI thay vi bat 1 console rieng."""
+        """Start an independent `python -m core.browser` process, not tied to the
+        GUI's proxy lifecycle (closing its tab does NOT stop the proxies), so it
+        runs alongside CUST shell/Claude/Codex. Uses the configured SOCKS5 port and
+        browser type. core.browser only prints a few log lines and waits for the
+        Chrome/Edge window to close (no keyboard input), so its output fits in a
+        GUI tab instead of a separate console."""
         py = _venv_python()
         btype = self.cfg["browser"]["type"]
         socks_url = "socks5://%s:%d" % (self.cfg["proxy"]["listen_host"], self.cfg["proxy"]["listen_port"])
-        args = [py, os.path.join(BASE_DIR, "browser.py"), "--browser", btype, "--proxy", socks_url]
+        args = [py, "-m", "core.browser", "--browser", btype, "--proxy", socks_url]
         if incognito:
             args.append("--incognito")
         else:
-            # Profile co dinh (khong phai temp) -> giu lai session dang nhap giua
-            # cac lan mo/dong trinh duyet thuong o mang CUS.
+            # Fixed profile (not temp) -> keeps sign-in sessions between
+            # opening/closing the normal CUS browser.
             profile_dir = os.path.join(BASE_DIR, ".cus-profiles", btype)
             os.makedirs(profile_dir, exist_ok=True)
             args += ["--profile-dir", profile_dir]
-        title = "%s%s" % (btype, " (an danh)" if incognito else "")
+        title = "%s%s" % (btype, " (incognito)" if incognito else "")
         try:
             proc = subprocess.Popen(
                 args, cwd=BASE_DIR, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 text=True, creationflags=subprocess.CREATE_NO_WINDOW,
             )
         except Exception as exc:  # noqa: BLE001
-            messagebox.showerror("Loi", "Khong mo duoc trinh duyet: %r" % exc)
+            messagebox.showerror("Browser not opened", "Could not start the browser:\n%s" % _reason(exc))
             return
         self._add_proc_tab(title, proc)
 
@@ -304,7 +384,7 @@ class App(tk.Tk):
         frame = ttk.Frame(self.proc_notebook)
         text = scrolledtext.ScrolledText(frame, height=8, font=("Consolas", 9), state="disabled")
         text.pack(fill="both", expand=True, side="top")
-        ttk.Button(frame, text="Dong tab", command=lambda: self._close_proc_tab(frame, proc)).pack(
+        ttk.Button(frame, text="Close tab (browser window stays open)", command=lambda: self._close_proc_tab(frame, proc)).pack(
             side="bottom", pady=2
         )
         self.proc_notebook.add(frame, text=title)
@@ -316,7 +396,7 @@ class App(tk.Tk):
         for line in proc.stdout:
             self._proc_queue.put((frame, line))
         proc.wait()
-        self._proc_queue.put((frame, "[gui] tien trinh da ket thuc (rc=%s)\n" % proc.returncode))
+        self._proc_queue.put((frame, "[gui] browser exited (code %s)\n" % proc.returncode))
 
     def _close_proc_tab(self, frame, proc):
         if proc.poll() is None:
@@ -334,12 +414,17 @@ class App(tk.Tk):
                 cwd=BASE_DIR,
                 creationflags=subprocess.CREATE_NEW_CONSOLE,
             )
-            self._append_log("[gui] da mo cua so moi: cust.py %s\n" % app)
+            self._append_log("[gui] opened console: cust.py %s\n" % app)
         except Exception as exc:  # noqa: BLE001
-            messagebox.showerror("Loi", "Khong mo duoc '%s': %r" % (app, exc))
+            messagebox.showerror("Console not opened", "Could not start cust.py %s:\n%s" % (app, _reason(exc)))
 
     def _check_egress(self):
-        self._append_log("[gui] dang kiem tra egress qua proxy CUS...\n")
+        if self._egress_busy:
+            return
+        self._egress_busy = True
+        self.btn_cust_check.config(state="disabled")
+        self.lbl_egress.config(text="checking...", foreground=MUTED)
+        self._append_log("[gui] checking egress through the CUS proxy...\n")
         threading.Thread(target=self._run_check_egress_thread, daemon=True).start()
 
     def _run_check_egress_thread(self):
@@ -351,8 +436,18 @@ class App(tk.Tk):
             )
             out = (proc.stdout or "") + (proc.stderr or "")
             self._log_queue.put(out if out.endswith("\n") else out + "\n")
+            ip = re.search(r'"ip"\s*:\s*"([^"]+)"', out)
+            if proc.returncode == 0:
+                egress = ("OK, public IP %s at %s" % (ip.group(1) if ip else "?", time.strftime("%H:%M")), OK)
+            else:
+                egress = ("failed at %s, see Log" % time.strftime("%H:%M"), WARN)
+        except subprocess.TimeoutExpired:
+            self._log_queue.put("[gui] egress check timed out after 25 s.\n")
+            egress = ("timed out at %s (no answer in 25 s)" % time.strftime("%H:%M"), WARN)
         except Exception as exc:  # noqa: BLE001
-            self._log_queue.put("[gui] loi kiem tra egress: %r\n" % exc)
+            self._log_queue.put("[gui] egress check failed: %s\n" % _reason(exc))
+            egress = ("failed at %s, see Log" % time.strftime("%H:%M"), WARN)
+        self._status_queue.put({"egress": egress})
 
     # -- Polling (log + status) -------------------------------------------------
 
@@ -378,54 +473,108 @@ class App(tk.Tk):
         self.log_text.config(state="disabled")
 
     def _apply_status(self, info):
-        if "error" in info:
+        if "egress" in info:
+            text, color = info["egress"]
+            self.lbl_egress.config(text=text, foreground=color)
+            self._egress_busy = False
+            self._refresh_controls()
             return
-        self.lbl_lan.config(text="LAN IP: %s" % (info["lan_ip"] or "?"))
-        self.lbl_wifi_ip.config(text="Wi-Fi IP: %s" % (info["wifi_ip"] or "?"))
-        cur_ssid = info["wifi_ssid"] or "(chua noi)"
+        if info.get("ts", 0) < self._stopped_at:
+            return  # sampled before the proxies stopped -> "open" ports are stale
+        if "error" in info:
+            # Keep the old values but say clearly they are no longer updating.
+            self.lbl_headline.config(text="Status unavailable, retrying", foreground=WARN)
+            self.lbl_warn.config(text="Status check failed: %s" % info["error"])
+            self.lbl_warn.grid()
+            return
+        ports_open = info["socks_open"] or info["http_open"]
+        if ports_open != self._ports_open:
+            self._ports_open = ports_open
+            self._refresh_controls()
+        wifi_iface = self.cfg["wifi"]["interface"]
+        self.lbl_lan.config(text=info["lan_ip"] or "?")
+        self.lbl_wifi_ip.config(text=info["wifi_ip"] or "no IP", foreground=("" if info["wifi_ip"] else WARN))
+        cur_ssid = info["wifi_ssid"]
         expect_ssid = self.cfg["wifi"]["ssid"]
-        ok_ssid = bool(info["wifi_ssid"]) and info["wifi_ssid"] == expect_ssid
-        self.lbl_ssid.config(text="Wi-Fi SSID: %s" % cur_ssid, foreground=("#0a7d00" if ok_ssid else "#b35c00"))
-        self.lbl_admin.config(
-            text="Quyen Admin: %s" % ("Co" if info["is_admin"] else "Khong"),
-            foreground=("#0a7d00" if info["is_admin"] else "#b35c00"),
+        ok_ssid = bool(cur_ssid) and cur_ssid == expect_ssid
+        if not cur_ssid:
+            ssid_text = "not connected"
+        elif ok_ssid:
+            ssid_text = cur_ssid
+        else:
+            ssid_text = "%s (expected %s)" % (cur_ssid, expect_ssid)
+        self.lbl_ssid.config(text=ssid_text, foreground=(OK if ok_ssid else WARN))
+        route = info.get("route")
+        route_on_wifi = bool(route) and route == wifi_iface
+        self.lbl_route.config(
+            text=("%s (CUS adapter)" % route) if route_on_wifi else (route or "?"),
+            foreground=(WARN if route_on_wifi else ""),
         )
+        self.lbl_admin.config(text="yes" if info["is_admin"] else "no")
+        if info["is_admin"]:
+            self.btn_admin.grid_remove()
+        else:
+            self.btn_admin.grid()
         self.lbl_socks.config(
-            text="SOCKS5 (%d): %s" % (self.cfg["proxy"]["listen_port"], "dang chay" if info["socks_open"] else "dang dung"),
-            foreground=("#0a7d00" if info["socks_open"] else "#666666"),
+            text="running" if info["socks_open"] else "stopped",
+            foreground=(OK if info["socks_open"] else MUTED),
         )
         self.lbl_http.config(
-            text="HTTP proxy (%d): %s" % (self.cfg["proxy"]["http_port"], "dang chay" if info["http_open"] else "dang dung"),
-            foreground=("#0a7d00" if info["http_open"] else "#666666"),
+            text="running" if info["http_open"] else "stopped",
+            foreground=(OK if info["http_open"] else MUTED),
         )
+        headline, color = self._headline(info, ok_ssid, route_on_wifi)
+        self.lbl_headline.config(text=headline, foreground=color)
         if self.cfg["routing"]["prefer_lan_default"] and not info["is_admin"]:
             self.lbl_warn.config(
-                text="CANH BAO: 'Uu tien LAN mac dinh' dang bat nhung cua so nay KHONG co quyen Admin -> "
-                     "routing se KHONG doi, cac app khac co the di nham Wi-Fi CUS."
+                text="'Keep LAN default' is on, but this window is not Admin. "
+                     "The metric will not change, so other apps may leave via CUS Wi-Fi. Relaunch as Admin to fix."
             )
+            self.lbl_warn.grid()
         else:
-            self.lbl_warn.config(text="")
+            self.lbl_warn.grid_remove()
+
+    def _headline(self, info, ok_ssid, route_on_wifi):
+        """One-line answer to 'is it safe to launch tools via CUS right now?'."""
+        socks, http = info["socks_open"], info["http_open"]
+        if not (socks or http):
+            return "Proxies stopped", MUTED
+        if not (socks and http):
+            return "Only one proxy is listening", WARN
+        if not info["wifi_ip"] or not ok_ssid:
+            return "Proxies up, but Wi-Fi is not on %s" % self.cfg["wifi"]["ssid"], WARN
+        if route_on_wifi:
+            return "Ready, but other apps also default to Wi-Fi", WARN
+        return "Ready: launched tools leave via CUS", OK
 
     # -- Close ---------------------------------------------------------------
 
     def _on_close(self):
+        if self._after_stop == self._finish_close:
+            return  # already stopping in order to quit
         if self.controller.is_running():
-            if not messagebox.askyesno("Thoat", "Proxy dang chay. Dung va don dep truoc khi thoat?"):
+            if not messagebox.askyesno("Quit NetworkCoordinator", "Proxies are running. Stop them, clean up, and quit?"):
                 return
-            self._closing = True
-            self.lbl_run_status.config(text="Dang dung va don dep...")
-            self.controller.stop()
-            self._wait_close(0)
+            self._after_stop = self._finish_close
+            self._stop()
+            self.after(10000, self._close_timeout)
         else:
-            self.status_poller.stop()
-            self.destroy()
+            self._finish_close()
 
-    def _wait_close(self, waited_ms):
-        if not self.controller.is_running() or waited_ms > 10000:
-            self.status_poller.stop()
-            self.destroy()
-            return
-        self.after(200, lambda: self._wait_close(waited_ms + 200))
+    def _close_timeout(self):
+        if self.controller.is_running():
+            messagebox.showwarning(
+                "Quit NetworkCoordinator",
+                "Cleanup did not finish within 10 s. The Wi-Fi metric may still be raised. "
+                "Restore it in an Admin PowerShell:\n\n"
+                "Set-NetIPInterface -InterfaceAlias '%s' -AutomaticMetric Enabled" % self.cfg["wifi"]["interface"],
+            )
+            self._finish_close()
+
+    def _finish_close(self):
+        self._after_stop = None
+        self.status_poller.stop()
+        self.destroy()
 
 
 def main():

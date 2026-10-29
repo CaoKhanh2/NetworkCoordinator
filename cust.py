@@ -1,12 +1,10 @@
-"""Loi vao mong: logic that nam o core/cust.py.
+"""Thin entry point; the real logic is in core/cust.py.
 
-QUAN TRONG: giu nguyen file nay o goc du an voi ten 'cust.py' - day la duong
-dan duoc tham chieu boi shortcut BEN NGOAI repo (vd file .cmd trong PATH,
-ham trong PowerShell $PROFILE) nhu:
+IMPORTANT: keep this file at the repo root, named exactly 'cust.py'. Shortcuts
+OUTSIDE the repo (a .cmd on PATH, a PowerShell $PROFILE function) call it as:
   D:\\NetworkCoordinator\\.venv\\Scripts\\python.exe D:\\NetworkCoordinator\\cust.py claude
 
-Logic that (env proxy, chon shell, cac subcommand) da chuyen sang
-core/cust.py; file nay chi re-export + goi main().
+This file only re-exports core.cust and calls main().
 """
 
 import sys

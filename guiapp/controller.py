@@ -1,7 +1,7 @@
-"""Phan "backend" cua GUI: duong dan du an, chay coordinator.run() nen (thread +
-asyncio loop rieng), poll trang thai mang, va cau truc du lieu thay the CLI args.
+"""GUI "backend": project paths, running coordinator.run() in the background (own
+thread + asyncio loop), network status polling, and a stand-in for CLI args.
 
-Tach khoi guiapp/app.py (Tkinter widget) de app.py chi con lo dung UI.
+Kept apart from guiapp/app.py so that file only builds the Tkinter UI.
 """
 
 import asyncio
@@ -9,11 +9,12 @@ import os
 import socket
 import sys
 import threading
+import time
 
 from core import coordinator, netdetect
 
-# BASE_DIR la goc du an (thu muc cha cua package guiapp/), khong phai thu muc
-# chua file nay - de tim dung .venv/config.yaml/cust.py/browser.py o goc.
+# BASE_DIR is the repo root (parent of guiapp/), not this file's folder, so
+# .venv, config.yaml, cust.py and the core package are found at the root.
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG_PATH = os.path.join(BASE_DIR, "config.yaml")
 
@@ -32,8 +33,8 @@ def _port_open(host, port, timeout=1.0):
 
 
 # ---------------------------------------------------------------------------
-# stdout/stderr -> queue (de hien trong khung log cua GUI) ma van giu con
-# duong ra console that neu co (chay bang python.exe thay vi pythonw.exe).
+# stdout/stderr -> queue (shown in the GUI log), while still writing to the
+# real console if there is one (run with python.exe instead of pythonw.exe).
 # ---------------------------------------------------------------------------
 
 class _TeeWriter:
@@ -59,9 +60,9 @@ class _TeeWriter:
 
 
 # ---------------------------------------------------------------------------
-# Chay coordinator.run() trong 1 thread rieng voi asyncio loop cua no. Stop()
-# huy task qua call_soon_threadsafe -> coordinator.run() bat CancelledError,
-# don dep (finally) roi thoat gon, giong het hanh vi Ctrl+C tren terminal.
+# Runs coordinator.run() in its own thread with its own asyncio loop. stop()
+# cancels the task via call_soon_threadsafe -> coordinator.run() catches
+# CancelledError, cleans up (finally) and exits, exactly like Ctrl+C in a terminal.
 # ---------------------------------------------------------------------------
 
 class ProxyController:
@@ -82,35 +83,54 @@ class ProxyController:
             return
         self.running = True
         self.mode = mode
+        self._stop_requested = False
         self._thread = threading.Thread(target=self._run_thread, args=(cfg, cli), daemon=True)
         self._thread.start()
 
     def stop(self):
+        # Stop right after Start: loop/task may not exist yet -> flag it so _run_thread cancels.
+        self._stop_requested = True
         if self._loop is not None and self._task is not None:
             self._loop.call_soon_threadsafe(self._cancel_task)
 
     def _cancel_task(self):
-        if not self._task.done():
+        if self._task is not None and not self._task.done():
             self._task.cancel()
 
     def _run_thread(self, cfg, cli):
         self._loop = asyncio.new_event_loop()
         asyncio.set_event_loop(self._loop)
         self._task = self._loop.create_task(coordinator.run(cfg, cli))
+        if self._stop_requested:
+            self._loop.call_soon(self._cancel_task)
         try:
             self._loop.run_until_complete(self._task)
         except Exception as exc:  # noqa: BLE001
-            self._log_queue.put("[gui] loi khong mong doi trong proxy thread: %r\n" % exc)
+            self._log_queue.put("[gui] unexpected error in proxy thread: %r\n" % exc)
         finally:
-            self._loop.close()
-            self.running = False
-            self.mode = None
-            self._on_stopped()
+            try:
+                to_cancel = [t for t in asyncio.all_tasks(self._loop) if not t.done()]
+                for t in to_cancel:
+                    t.cancel()
+                if to_cancel:
+                    self._loop.run_until_complete(
+                        asyncio.gather(*to_cancel, return_exceptions=True)
+                    )
+                self._loop.run_until_complete(self._loop.shutdown_asyncgens())
+            except Exception:
+                pass
+            finally:
+                self._loop.close()
+                self._loop = None
+                self._task = None
+                self.running = False
+                self.mode = None
+                self._on_stopped()
 
 
 # ---------------------------------------------------------------------------
-# Cap nhat trang thai (LAN/Wi-Fi IP, SSID, cong proxy, quyen admin) o thread
-# rieng vi cac lenh netsh/PowerShell la blocking va co the mat vai tram ms.
+# Status updates (LAN/Wi-Fi IP, SSID, proxy ports, Admin) run on their own
+# thread because netsh/PowerShell calls block and can take a few hundred ms.
 # ---------------------------------------------------------------------------
 
 class StatusPoller(threading.Thread):
@@ -122,11 +142,18 @@ class StatusPoller(threading.Thread):
         self._stop_evt = threading.Event()
 
     def run(self):
+        route, tick = None, 0
         while not self._stop_evt.is_set():
             cfg = self._cfg_getter()
             try:
                 iface = cfg["wifi"]["interface"]
+                # Find-NetRoute runs PowerShell (~0.5 s) -> only query every 3rd round.
+                if tick % 3 == 0:
+                    route = netdetect.default_route_interface()
+                tick += 1
                 info = {
+                    "ts": time.time(),
+                    "route": route,
                     "lan_ip": netdetect.find_lan_ip(),
                     "wifi_ssid": netdetect.get_current_ssid(iface),
                     "wifi_ip": netdetect.find_wifi_ip(iface),
@@ -144,7 +171,7 @@ class StatusPoller(threading.Thread):
 
 
 class SimpleCli:
-    """Thay the argparse.Namespace ma coordinator.run(cfg, cli) can toi."""
+    """Stand-in for the argparse.Namespace that coordinator.run(cfg, cli) expects."""
 
     def __init__(self, serve=False):
         self.serve = serve

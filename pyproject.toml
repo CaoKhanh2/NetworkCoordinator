@@ -1,7 +1,7 @@
 [project]
 name = "networkcoordinator"
 version = "0.1.0"
-description = "Định tuyến mạng theo từng process: cho 1 browser đi Wi-Fi qua SOCKS5 bind source IP, không đụng routing table."
+description = "Per-app network routing on Windows: chosen apps reach the Internet over Wi-Fi via a local proxy bound to the Wi-Fi source IP, without touching the routing table."
 requires-python = ">=3.8"
 dependencies = [
     "psutil>=5.9",

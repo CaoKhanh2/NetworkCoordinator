@@ -1,16 +1,18 @@
-"""coordinator.py — entry point: ghep detect -> proxy -> browser -> cleanup.
+"""coordinator.py - entry point: detect -> proxy -> browser -> cleanup.
 
-Doc config.yaml (gop het tham so), bao dam Wi-Fi da noi, lay source IP card
-Wi-Fi, chay SOCKS5 proxy bind vao IP do, roi mo browser tro vao proxy. Cho toi
-khi browser dong hoac Ctrl+C, sau do tu don (kill browser + dung proxy).
+Reads config.yaml (all settings in one place), makes sure Wi-Fi is connected,
+gets the Wi-Fi adapter's source IP, runs the SOCKS5 proxy bound to that IP,
+then opens a browser pointed at the proxy. Waits until the browser closes or
+Ctrl+C, then cleans up (kills the browser, stops the proxy).
 
-Vi proxy quan ly noi bo nen KHONG con canh hai proxy dung cong nhu khi chay
-proxy.py tay. Khong dung toi routing table / default gateway cua may.
+The proxy is managed in-process, so there is NO risk of two proxies fighting
+over a port as when running the proxy by hand. The machine's routing table and
+default gateway are never touched.
 
-Chay:
+Run:
   .venv/Scripts/python.exe coordinator.py --config config.yaml
 
-Thong bao runtime giu ASCII-only (tranh crash console cp1252 tren Windows).
+Runtime messages stay ASCII-only (avoids crashing the cp1252 console on Windows).
 """
 
 import argparse
@@ -30,7 +32,7 @@ DEFAULT_CONFIG = "config.yaml"
 
 
 def load_config(path):
-    """Doc config.yaml, tra ve dict da co default day du cho moi khoa."""
+    """Read config.yaml and return a dict with defaults filled in for every key."""
     cfg = {}
     if path and os.path.isfile(path):
         with open(path, "r", encoding="utf-8") as f:
@@ -75,10 +77,11 @@ def load_config(path):
 
 
 def resolve_wifi_ip(cfg, cli_wifi_ip=None):
-    """Tra ve source IP card Wi-Fi de bind.
+    """Return the Wi-Fi adapter's source IP to bind to.
 
-    Uu tien: --wifi-ip (CLI) > wifi.bind_ip (config) > connect_wifi(ssid).
-    connect_wifi tu bat radio neu Software Off va tu tao profile neu co password.
+    Priority: --wifi-ip (CLI) > wifi.bind_ip (config) > connect_wifi(ssid).
+    connect_wifi turns the radio on if it is Software Off, and creates a
+    profile if a password is given.
     """
     iface = cfg["wifi"]["interface"]
     if cli_wifi_ip:
@@ -88,21 +91,22 @@ def resolve_wifi_ip(cfg, cli_wifi_ip=None):
     ssid = cfg["wifi"]["ssid"]
     if not ssid:
         raise RuntimeError(
-            "Khong co wifi.ssid trong config va cung khong truyen --wifi-ip/bind_ip."
+            "No wifi.ssid in config and no --wifi-ip/bind_ip given."
         )
-    print("[coord] dang bao dam Wi-Fi '%s' (interface '%s')..." % (ssid, iface))
+    print("[coord] making sure Wi-Fi '%s' is connected (interface '%s')..." % (ssid, iface))
     return netdetect.connect_wifi(ssid, password=cfg["wifi"]["password"], interface=iface)
 
 
 async def _wait_browser(proc):
-    """Cho browser dong (poll non-blocking de van bat duoc Ctrl+C)."""
+    """Wait for the browser to close (non-blocking poll so Ctrl+C still works)."""
     while proc.poll() is None:
         await asyncio.sleep(0.5)
 
 
 def _apply_lan_default(cfg):
-    """Nang metric Wi-Fi de LAN/cong ty thanh default route. Tra ve alias Wi-Fi
-    da doi metric (de cleanup restore), hoac None neu khong doi gi."""
+    """Raise the Wi-Fi metric so the LAN/corporate network becomes the default
+    route. Returns the Wi-Fi alias whose metric was changed (so cleanup can
+    restore it), or None if nothing was changed."""
     if not cfg["routing"]["prefer_lan_default"]:
         return None
     iface = cfg["wifi"]["interface"]
@@ -111,29 +115,29 @@ def _apply_lan_default(cfg):
 
     if not netdetect.is_admin():
         print(
-            "[coord] CANH BAO: routing.prefer_lan_default bat nhung KHONG co quyen "
-            "admin -> khong doi duoc metric. App khac co the van di Wi-Fi. Chay lai "
-            "terminal voi quyen Administrator de tach luong dung.",
+            "[coord] WARNING: routing.prefer_lan_default is on but there are NO "
+            "admin rights -> cannot change the metric. Other apps may still use "
+            "Wi-Fi. Rerun the terminal as Administrator to split traffic properly.",
             file=sys.stderr,
         )
         return None
 
     if netdetect.set_interface_metric(iface, metric):
         cur = netdetect.default_route_interface()
-        print("[coord] nang metric '%s'=%d -> default route hien tai: %s"
+        print("[coord] raised metric '%s'=%d -> current default route: %s"
               % (iface, metric, cur or "?"))
         if cur and lan.lower() not in cur.lower():
-            print("[coord] LUU Y: default route chua phai '%s'. Tang "
-                  "routing.wifi_high_metric trong config neu can." % lan)
+            print("[coord] NOTE: default route is not '%s' yet. Increase "
+                  "routing.wifi_high_metric in config if needed." % lan)
         return iface
-    print("[coord] CANH BAO: khong dat duoc metric cho '%s'." % iface, file=sys.stderr)
+    print("[coord] WARNING: could not set the metric for '%s'." % iface, file=sys.stderr)
     return None
 
 
 def _check_and_recover_wifi(cfg, state, metric_iface):
-    """Sync (chay trong thread). Kiem Wi-Fi con noi dung SSID & IP khong; neu mat
-    thi noi lai + re-assert metric, neu doi IP thi cap nhat. Tra ve message hoac
-    None khi khong co gi thay doi."""
+    """Sync (runs in a thread). Check Wi-Fi is still on the right SSID with an
+    IP; if lost, reconnect and re-assert the metric; if the IP changed, update
+    it. Returns a message, or None when nothing changed."""
     ssid = cfg["wifi"]["ssid"]
     iface = cfg["wifi"]["interface"]
     cur_ssid = netdetect.get_current_ssid(iface)
@@ -143,21 +147,21 @@ def _check_and_recover_wifi(cfg, state, metric_iface):
         if cur_ip != state["wifi_ip"]:
             old = state["wifi_ip"]
             state["wifi_ip"] = cur_ip
-            return "Wi-Fi IP doi %s -> %s (proxy da chuyen sang IP moi)" % (old, cur_ip)
+            return "Wi-Fi IP changed %s -> %s (proxy switched to the new IP)" % (old, cur_ip)
         return None
 
-    # Mat ket noi (hoac sang SSID khac) -> noi lai.
+    # Disconnected (or on a different SSID) -> reconnect.
     new_ip = netdetect.connect_wifi(ssid, password=cfg["wifi"]["password"], interface=iface)
-    # Reconnect co the reset metric -> dat lai cho chac (neu dang quan ly metric).
+    # Reconnecting can reset the metric -> set it again (if we manage the metric).
     if metric_iface:
         netdetect.set_interface_metric(metric_iface, cfg["routing"]["wifi_high_metric"])
     state["wifi_ip"] = new_ip
-    return "Wi-Fi '%s' mat ket noi -> da noi lai, IP moi = %s" % (ssid, new_ip)
+    return "Wi-Fi '%s' disconnected -> reconnected, new IP = %s" % (ssid, new_ip)
 
 
 async def _monitor_wifi(cfg, state, metric_iface, interval=5):
-    """Dinh ky kiem tra Wi-Fi; tu noi lai + cap nhat IP cho proxy khi can.
-    Cac lenh netsh/psutil la blocking nen chay trong executor de khong nghen proxy."""
+    """Check Wi-Fi periodically; reconnect and update the proxy IP when needed.
+    netsh/psutil calls are blocking, so they run in an executor to avoid stalling the proxies."""
     loop = asyncio.get_running_loop()
     while True:
         await asyncio.sleep(interval)
@@ -167,39 +171,39 @@ async def _monitor_wifi(cfg, state, metric_iface, interval=5):
             )
             if msg:
                 print("[coord] " + msg)
-        except Exception as exc:  # noqa: BLE001 - khong de monitor lam sap tool
-            print("[coord] monitor Wi-Fi loi (se thu lai): %r" % exc)
+        except Exception as exc:  # noqa: BLE001 - never let the monitor crash the tool
+            print("[coord] Wi-Fi monitor error (will retry): %r" % exc)
 
 
 async def _start_listener(factory, host, port, bind_cb, label, fatal):
-    """Khoi dong 1 listener (run_proxy hoac run_http_proxy).
+    """Start one listener (run_proxy or run_http_proxy).
 
-    Tra ve server, hoac None neu cong dang ban (EADDRINUSE/10048). fatal=True ->
-    caller nen return 1; fatal=False -> chi canh bao roi tiep (vd HTTP proxy o che
-    do browser). Loi OSError khac van propagate.
+    Returns the server, or None if the port is busy (EADDRINUSE/10048).
+    fatal=True -> caller should return 1; fatal=False -> just warn and continue
+    (e.g. the HTTP proxy in browser mode). Other OSErrors still propagate.
     """
     try:
         return await factory(host, port, bind_cb)
     except OSError as exc:
         if exc.errno in (errno.EADDRINUSE, 10048):
-            lvl = "LOI" if fatal else "CANH BAO"
-            print("[coord] %s: cong %d (%s) dang ban. Dong tool cu dang chay, hoac "
-                  "doi cong trong config.yaml." % (lvl, port, label), file=sys.stderr)
+            lvl = "ERROR" if fatal else "WARNING"
+            print("[coord] %s: port %d (%s) is busy. Close the old running instance, or "
+                  "change the port in config.yaml." % (lvl, port, label), file=sys.stderr)
             return None
         raise
 
 
 async def _serve_forever_until_ctrlc():
-    """Giu tool song o serve mode (poll non-blocking de van bat duoc Ctrl+C)."""
+    """Keep the tool alive in serve mode (non-blocking poll so Ctrl+C still works)."""
     while True:
         await asyncio.sleep(0.5)
 
 
 def _launch_browser(cfg, cli, proxy_url):
-    """Launch browser tro vao proxy_url. Tra ve (proc, created_profile).
+    """Launch the browser pointed at proxy_url. Returns (proc, created_profile).
 
-    created_profile chi khac None khi thu muc profile la tam do tool tao (de cleanup
-    tu xoa); neu config/CLI chi dinh profile thi giu nguyen (khong xoa).
+    created_profile is only set when the profile directory is a temp one created
+    by the tool (so cleanup deletes it); a profile given by config/CLI is kept.
     """
     btype = cli.browser or cfg["browser"]["type"]
     incognito = cfg["browser"]["incognito"]
@@ -231,65 +235,66 @@ async def run(cfg, cli):
     socks_url = "socks5://%s:%d" % (listen_host, socks_port)
     http_url = "http://%s:%d" % (listen_host, http_port)
 
-    # Khoi tao truoc try de finally khong NameError khi loi som.
+    # Initialize before try so finally does not hit NameError on an early failure.
     metric_iface = None
     servers = []
     proc = None
     created_profile = None
     monitor = None
     rc = 0
-    # IP Wi-Fi hien tai giu trong 'state'; ca 2 proxy doc qua callable -> khi Wi-Fi
-    # roi/doi IP, monitor cap nhat o day la proxy dung IP moi ngay (khong restart).
+    # The current Wi-Fi IP lives in 'state'; both proxies read it through a
+    # callable -> when Wi-Fi drops/changes IP, the monitor updates it here and
+    # the proxies use the new IP immediately (no restart).
     state = {"wifi_ip": wifi_ip}
     bind_cb = lambda: state["wifi_ip"]
 
     try:
-        # Ep LAN/cong ty thanh default route (chi proxy moi di Wi-Fi). Nam trong try
-        # -> finally luon restore metric du buoc sau co loi.
+        # Make LAN/corporate the default route (only the proxy uses Wi-Fi).
+        # Inside try -> finally always restores the metric even if a later step fails.
         metric_iface = _apply_lan_default(cfg)
         lan_ip = netdetect.find_lan_ip()
 
         print("-" * 56)
-        print("  LAN  IP : %s  (mac dinh cho moi app khac = mang cong ty)" % (lan_ip or "?"))
-        print("  Wi-Fi IP: %s  (proxy bind outbound vao day = mang CUS)" % wifi_ip)
+        print("  LAN  IP : %s  (default for all other apps = corporate network)" % (lan_ip or "?"))
+        print("  Wi-Fi IP: %s  (proxy binds outbound here = CUS network)" % wifi_ip)
         print("-" * 56)
 
-        # SOCKS5: browser path phu thuoc -> fatal ca 2 mode.
+        # SOCKS5: the browser path depends on it -> fatal in both modes.
         s = await _start_listener(run_proxy, listen_host, socks_port, bind_cb, "SOCKS5", fatal=True)
         if s is None:
-            return 1  # finally van chay -> metric duoc restore
+            return 1  # finally still runs -> metric is restored
         servers.append(s)
 
-        # HTTP CONNECT: fatal o serve mode; o browser mode chi best-effort (cong ban
-        # -> canh bao roi tiep, KHONG lam hong run browser cu).
+        # HTTP CONNECT: fatal in serve mode; best-effort in browser mode (busy
+        # port -> warn and continue, do NOT break the old browser run).
         h = await _start_listener(run_http_proxy, listen_host, http_port, bind_cb, "HTTP", fatal=serve)
         if h is None and serve:
             return 1
         if h is not None:
             servers.append(h)
 
-        # Giam sat Wi-Fi song song: tu noi lai + cap nhat IP cho ca 2 proxy khi rot.
+        # Monitor Wi-Fi in parallel: reconnect and update the IP for both proxies on drop.
         monitor = asyncio.create_task(_monitor_wifi(cfg, state, metric_iface))
 
         if serve:
-            print("[coord] proxy chay: SOCKS5 %s (browser) | HTTP %s (CLI) -> bind %s"
+            print("[coord] proxies running: SOCKS5 %s (browser) | HTTP %s (CLI) -> bind %s"
                   % (socks_url, http_url, wifi_ip))
-            print("[coord] mo CUST shell/tool: .venv/Scripts/python.exe cust.py shell")
-            print("[coord] dang chay (serve). Ctrl+C de dung va don sach.")
+            print("[coord] open a CUST shell/tool: .venv/Scripts/python.exe cust.py shell")
+            print("[coord] running (serve). Ctrl+C to stop and clean up.")
             await _serve_forever_until_ctrlc()
         else:
             if h is not None:
-                print("[coord] proxy chay: SOCKS5 %s (browser) | HTTP %s (CLI) -> bind %s"
+                print("[coord] proxies running: SOCKS5 %s (browser) | HTTP %s (CLI) -> bind %s"
                       % (socks_url, http_url, wifi_ip))
             else:
-                print("[coord] proxy chay: SOCKS5 %s -> bind %s (HTTP proxy KHONG bat duoc)"
+                print("[coord] proxy running: SOCKS5 %s -> bind %s (HTTP proxy could NOT start)"
                       % (socks_url, wifi_ip))
             proc, created_profile = _launch_browser(cfg, cli, socks_url)
-            print("[coord] dang chay. Dong browser hoac Ctrl+C de ket thuc va don sach.")
+            print("[coord] running. Close the browser or press Ctrl+C to exit and clean up.")
             await _wait_browser(proc)
-            print("[coord] browser da dong.")
+            print("[coord] browser closed.")
     except (KeyboardInterrupt, asyncio.CancelledError):
-        print("\n[coord] nhan tin hieu dung...")
+        print("\n[coord] stop signal received...")
     finally:
         if monitor is not None:
             monitor.cancel()
@@ -298,7 +303,7 @@ async def run(cfg, cli):
 
 
 def _cleanup(servers, proc, created_profile, metric_iface=None):
-    print("[coord] cleanup: dong browser + dung proxy...")
+    print("[coord] cleanup: closing browser + stopping proxies...")
     # 1. Browser
     if proc is not None and proc.poll() is None:
         try:
@@ -308,39 +313,46 @@ def _cleanup(servers, proc, created_profile, metric_iface=None):
             except Exception:
                 proc.kill()
         except Exception as exc:  # noqa: BLE001
-            print("[coord] khong dong duoc browser: %r" % exc)
-    # 2. Proxy(s) (SOCKS5 + HTTP; list co the up mot phan)
+            print("[coord] could not close the browser: %r" % exc)
+    # 2. Proxies (SOCKS5 + HTTP; the list may be only partly started)
     for s in servers or []:
         try:
             s.close()
         except Exception:
             pass
-    # 3. Profile tam (best-effort; Edge co the giu lock vai giay)
+        writers = getattr(s, "active_writers", None)
+        if writers:
+            for w in list(writers):
+                try:
+                    w.close()
+                except (OSError, RuntimeError):
+                    pass
+    # 3. Temp profile (best-effort; Edge may hold a lock for a few seconds)
     if created_profile and os.path.isdir(created_profile):
         shutil.rmtree(created_profile, ignore_errors=True)
-    # 4. Tra metric Wi-Fi ve nguyen trang (neu da doi)
+    # 4. Restore the Wi-Fi metric (if it was changed)
     if metric_iface:
         ok = netdetect.restore_interface_metric(metric_iface)
-        print("[coord] tra metric '%s' ve automatic: %s" % (metric_iface, "OK" if ok else "THAT BAI"))
-    print("[coord] xong. May tro ve nguyen trang.")
+        print("[coord] restore metric '%s' to automatic: %s" % (metric_iface, "OK" if ok else "FAILED"))
+    print("[coord] done. Machine is back to its original state.")
 
 
 def _parse_args(argv):
     p = argparse.ArgumentParser(
-        description="NetworkCoordinator: 1 browser di Wi-Fi qua SOCKS5, phan con lai giu LAN."
+        description="NetworkCoordinator: one browser goes over Wi-Fi via SOCKS5, everything else stays on LAN."
     )
-    p.add_argument("--config", default=DEFAULT_CONFIG, help="duong dan config.yaml")
+    p.add_argument("--config", default=DEFAULT_CONFIG, help="path to config.yaml")
     p.add_argument("--serve", action="store_true",
-                   help="chi chay 2 proxy (SOCKS5 + HTTP) + monitor, KHONG mo browser; "
-                        "giu den Ctrl+C de browser va cac CUST shell/tool cung attach")
-    # Override config (tuy chon):
-    p.add_argument("--wifi-ip", default=None, help="ep source IP card Wi-Fi (bo qua connect)")
+                   help="only run both proxies (SOCKS5 + HTTP) + monitor, do NOT open a browser; "
+                        "keeps running until Ctrl+C so browsers and CUST shells/tools can attach")
+    # Config overrides (optional):
+    p.add_argument("--wifi-ip", default=None, help="force the Wi-Fi source IP (skip connecting)")
     p.add_argument("--browser", default=None, choices=["edge", "chrome"])
-    p.add_argument("--incognito", action="store_true", help="ep mo an danh (override config)")
-    p.add_argument("--no-incognito", action="store_true", help="ep TAT an danh (override config)")
+    p.add_argument("--incognito", action="store_true", help="force private mode (overrides config)")
+    p.add_argument("--no-incognito", action="store_true", help="force private mode OFF (overrides config)")
     p.add_argument("--profile-dir", default=None)
     p.add_argument("--url", default="https://api.ipify.org/?format=json",
-                   help="URL mo san de doi chieu IP")
+                   help="URL to open first, to verify the IP")
     return p.parse_args(argv)
 
 
@@ -350,11 +362,11 @@ def main(argv=None):
     try:
         return asyncio.run(run(cfg, cli))
     except KeyboardInterrupt:
-        # Truong hop Ctrl+C lot ra ngoai run() (vd luc dang connect_wifi)
-        print("\n[coord] da dung.")
+        # Ctrl+C that escapes run() (e.g. during connect_wifi)
+        print("\n[coord] stopped.")
         return 0
     except RuntimeError as exc:
-        print("[coord] LOI: %s" % exc, file=sys.stderr)
+        print("[coord] ERROR: %s" % exc, file=sys.stderr)
         return 1
 
 

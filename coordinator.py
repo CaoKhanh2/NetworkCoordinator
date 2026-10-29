@@ -1,9 +1,8 @@
-"""Loi vao mong: logic that nam o core/coordinator.py.
+"""Thin entry point for the main CLI; the real logic is in core/coordinator.py.
 
-File nay ton tai de giu nguyen cach chay/import cu (vd
-`.venv\\Scripts\\python.exe coordinator.py --config config.yaml`,
-`.venv\\Scripts\\python.exe coordinator.py --serve`) sau khi don code vao
-package core/.
+Kept so existing commands still work, e.g.
+`.venv\\Scripts\\python.exe coordinator.py --config config.yaml` or
+`.venv\\Scripts\\python.exe coordinator.py --serve`.
 """
 
 import sys

@@ -1,5 +1,5 @@
-"""core - logic mang cua NetworkCoordinator (proxy, dò adapter, browser, orchestration).
+"""core - NetworkCoordinator network logic (proxies, adapter detection, browser, orchestration).
 
-Khong import gi o day (tranh side-effect khi `import core`) - import truc tiep
-tu tung module con, vd `from core import coordinator, netdetect`.
+Nothing is imported here (avoids side effects on `import core`) - import the
+submodules directly, e.g. `from core import coordinator, netdetect`.
 """
