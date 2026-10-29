@@ -146,17 +146,19 @@ class StatusPoller(threading.Thread):
         while not self._stop_evt.is_set():
             cfg = self._cfg_getter()
             try:
-                iface = cfg["wifi"]["interface"]
+                subnet = cfg["routing"]["cus_subnet"]
                 # Find-NetRoute runs PowerShell (~0.5 s) -> only query every 3rd round.
                 if tick % 3 == 0:
                     route = netdetect.default_route_interface()
                 tick += 1
+                cus = netdetect.detect_cus(cfg["wifi"]["interface"], cfg["wifi"]["ssid"], subnet)
+                corp = netdetect.find_corp_lan(cus["iface"], subnet, cfg["routing"]["lan_interface"])
                 info = {
                     "ts": time.time(),
                     "route": route,
-                    "lan_ip": netdetect.find_lan_ip(),
-                    "wifi_ssid": netdetect.get_current_ssid(iface),
-                    "wifi_ip": netdetect.find_wifi_ip(iface),
+                    "cus": cus,  # {"kind": "wifi"|"lan", "iface", "ip", "ssid"}
+                    "lan_iface": corp[0] if corp else None,  # None -> single-NIC CUS mode
+                    "lan_ip": corp[1] if corp else None,
                     "is_admin": netdetect.is_admin(),
                     "socks_open": _port_open(cfg["proxy"]["listen_host"], cfg["proxy"]["listen_port"]),
                     "http_open": _port_open(cfg["proxy"]["listen_host"], cfg["proxy"]["http_port"]),

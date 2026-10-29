@@ -1,9 +1,13 @@
 """coordinator.py - entry point: detect -> proxy -> browser -> cleanup.
 
-Reads config.yaml (all settings in one place), makes sure Wi-Fi is connected,
-gets the Wi-Fi adapter's source IP, runs the SOCKS5 proxy bound to that IP,
-then opens a browser pointed at the proxy. Waits until the browser closes or
-Ctrl+C, then cleans up (kills the browser, stops the proxy).
+Reads config.yaml (all settings in one place), finds the CUS network (Wi-Fi,
+connecting it if needed, or a wired adapter), runs the SOCKS5 + HTTP proxies
+bound to that interface's source IP, then opens a browser (or waits, in serve
+mode). Waits until the browser closes or Ctrl+C, then cleans up.
+
+Dual-NIC (corporate LAN + CUS): the CUS interface metric is raised so the
+corporate LAN stays the default route. Single-NIC (CUS is the only network):
+the metric is left alone; the proxies still run so "Launch via CUS" works.
 
 The proxy is managed in-process, so there is NO risk of two proxies fighting
 over a port as when running the proxy by hand. The machine's routing table and
@@ -65,6 +69,7 @@ def load_config(path):
             "prefer_lan_default": bool((cfg.get("routing") or {}).get("prefer_lan_default", False)),
             "lan_interface": (cfg.get("routing") or {}).get("lan_interface") or "Ethernet",
             "wifi_high_metric": int((cfg.get("routing") or {}).get("wifi_high_metric") or 700),
+            "cus_subnet": (cfg.get("routing") or {}).get("cus_subnet") or "172.16.0.0/12",
         },
         "launcher": {
             "shell": launcher.get("shell") or "",
@@ -76,25 +81,38 @@ def load_config(path):
     }
 
 
-def resolve_wifi_ip(cfg, cli_wifi_ip=None):
-    """Return the Wi-Fi adapter's source IP to bind to.
+def _cus_label(cus):
+    if cus["kind"] == "wifi":
+        return "Wi-Fi '%s', SSID %s" % (cus["iface"], cus["ssid"] or "?")
+    return "LAN adapter '%s'" % cus["iface"]
 
-    Priority: --wifi-ip (CLI) > wifi.bind_ip (config) > connect_wifi(ssid).
-    connect_wifi turns the radio on if it is Software Off, and creates a
-    profile if a password is given.
+
+def resolve_cus(cfg, cli_ip=None):
+    """Return the CUS transport: {"kind": "wifi"|"lan", "iface", "ip", "ssid"}.
+
+    Priority: --wifi-ip (CLI) > wifi.bind_ip (config) > what netdetect.detect_cus
+    finds > connecting Wi-Fi. A wired CUS never touches netsh wlan. connect_wifi
+    turns the radio on if it is Software Off, and creates a profile if a
+    password is given.
     """
     iface = cfg["wifi"]["interface"]
-    if cli_wifi_ip:
-        return cli_wifi_ip
-    if cfg["wifi"]["bind_ip"]:
-        return cfg["wifi"]["bind_ip"]
     ssid = cfg["wifi"]["ssid"]
+    forced = cli_ip or cfg["wifi"]["bind_ip"]
+    if forced:
+        owner = next((a["name"] for a in netdetect.list_adapters() if a["ipv4"] == forced), iface)
+        kind = "wifi" if netdetect.is_wireless(owner) else "lan"
+        return {"kind": kind, "iface": owner, "ip": forced, "ssid": ssid if kind == "wifi" else None}
+
+    cus = netdetect.detect_cus(iface, ssid, cfg["routing"]["cus_subnet"])
+    if cus["ip"]:
+        return cus
+    if cus["kind"] == "lan":
+        raise RuntimeError("CUS LAN adapter '%s' has no IPv4 (cable unplugged?)." % cus["iface"])
     if not ssid:
-        raise RuntimeError(
-            "No wifi.ssid in config and no --wifi-ip/bind_ip given."
-        )
+        raise RuntimeError("No wifi.ssid in config and no --wifi-ip/bind_ip given.")
     print("[coord] making sure Wi-Fi '%s' is connected (interface '%s')..." % (ssid, iface))
-    return netdetect.connect_wifi(ssid, password=cfg["wifi"]["password"], interface=iface)
+    ip = netdetect.connect_wifi(ssid, password=cfg["wifi"]["password"], interface=iface)
+    return {"kind": "wifi", "iface": iface, "ip": ip, "ssid": ssid}
 
 
 async def _wait_browser(proc):
@@ -103,21 +121,27 @@ async def _wait_browser(proc):
         await asyncio.sleep(0.5)
 
 
-def _apply_lan_default(cfg):
-    """Raise the Wi-Fi metric so the LAN/corporate network becomes the default
-    route. Returns the Wi-Fi alias whose metric was changed (so cleanup can
-    restore it), or None if nothing was changed."""
+def _apply_lan_default(cfg, cus, corp):
+    """Raise the CUS interface metric (Wi-Fi or wired) so the corporate LAN
+    stays the default route. Returns the alias whose metric was changed (so
+    cleanup can restore it), or None if nothing was changed.
+
+    Single-NIC (corp is None): CUS is the only network, so there is nothing to
+    prefer; raising the metric of the only interface would only slow it down."""
     if not cfg["routing"]["prefer_lan_default"]:
         return None
-    iface = cfg["wifi"]["interface"]
-    lan = cfg["routing"]["lan_interface"]
+    if corp is None:
+        print("[coord] no corporate LAN detected -> single-NIC CUS mode, metric left alone.")
+        return None
+    iface = cus["iface"]
+    lan = corp[0]
     metric = cfg["routing"]["wifi_high_metric"]
 
     if not netdetect.is_admin():
         print(
             "[coord] WARNING: routing.prefer_lan_default is on but there are NO "
             "admin rights -> cannot change the metric. Other apps may still use "
-            "Wi-Fi. Rerun the terminal as Administrator to split traffic properly.",
+            "CUS. Rerun the terminal as Administrator to split traffic properly.",
             file=sys.stderr,
         )
         return None
@@ -134,20 +158,33 @@ def _apply_lan_default(cfg):
     return None
 
 
-def _check_and_recover_wifi(cfg, state, metric_iface):
-    """Sync (runs in a thread). Check Wi-Fi is still on the right SSID with an
-    IP; if lost, reconnect and re-assert the metric; if the IP changed, update
-    it. Returns a message, or None when nothing changed."""
+def _check_and_recover_cus(cfg, state, metric_iface):
+    """Sync (runs in a thread). Check the CUS interface still has its IP.
+    Wi-Fi: if lost, reconnect. Wired: just follow the adapter's IP (nothing to
+    reconnect; an empty IP makes the proxies refuse with HOST_UNREACHABLE/502).
+    After a link comes back, re-assert the metric (Windows may reset it).
+    Returns a message, or None when nothing changed."""
+    old = state["ip"]
+    if state["kind"] == "lan":
+        cur_ip = netdetect.ip_of(state["iface"])
+        if cur_ip == old:
+            return None
+        state["ip"] = cur_ip
+        if not cur_ip:
+            return "CUS LAN '%s' lost its IP (cable unplugged?); proxies pause until it returns" % state["iface"]
+        if metric_iface and not old:
+            netdetect.set_interface_metric(metric_iface, cfg["routing"]["wifi_high_metric"])
+        return "CUS LAN '%s' IP %s -> %s (proxies switched to the new IP)" % (state["iface"], old or "none", cur_ip)
+
     ssid = cfg["wifi"]["ssid"]
-    iface = cfg["wifi"]["interface"]
+    iface = state["iface"]
     cur_ssid = netdetect.get_current_ssid(iface)
     cur_ip = netdetect.find_wifi_ip(iface)
 
     if cur_ssid == ssid and cur_ip:
-        if cur_ip != state["wifi_ip"]:
-            old = state["wifi_ip"]
-            state["wifi_ip"] = cur_ip
-            return "Wi-Fi IP changed %s -> %s (proxy switched to the new IP)" % (old, cur_ip)
+        if cur_ip != old:
+            state["ip"] = cur_ip
+            return "Wi-Fi IP changed %s -> %s (proxies switched to the new IP)" % (old, cur_ip)
         return None
 
     # Disconnected (or on a different SSID) -> reconnect.
@@ -155,24 +192,24 @@ def _check_and_recover_wifi(cfg, state, metric_iface):
     # Reconnecting can reset the metric -> set it again (if we manage the metric).
     if metric_iface:
         netdetect.set_interface_metric(metric_iface, cfg["routing"]["wifi_high_metric"])
-    state["wifi_ip"] = new_ip
+    state["ip"] = new_ip
     return "Wi-Fi '%s' disconnected -> reconnected, new IP = %s" % (ssid, new_ip)
 
 
-async def _monitor_wifi(cfg, state, metric_iface, interval=5):
-    """Check Wi-Fi periodically; reconnect and update the proxy IP when needed.
+async def _monitor_cus(cfg, state, metric_iface, interval=5):
+    """Check the CUS link periodically; reconnect / update the proxy IP when needed.
     netsh/psutil calls are blocking, so they run in an executor to avoid stalling the proxies."""
     loop = asyncio.get_running_loop()
     while True:
         await asyncio.sleep(interval)
         try:
             msg = await loop.run_in_executor(
-                None, _check_and_recover_wifi, cfg, state, metric_iface
+                None, _check_and_recover_cus, cfg, state, metric_iface
             )
             if msg:
                 print("[coord] " + msg)
         except Exception as exc:  # noqa: BLE001 - never let the monitor crash the tool
-            print("[coord] Wi-Fi monitor error (will retry): %r" % exc)
+            print("[coord] CUS monitor error (will retry): %r" % exc)
 
 
 async def _start_listener(factory, host, port, bind_cb, label, fatal):
@@ -227,7 +264,7 @@ def _launch_browser(cfg, cli, proxy_url):
 
 async def run(cfg, cli):
     serve = getattr(cli, "serve", False)
-    wifi_ip = resolve_wifi_ip(cfg, cli.wifi_ip)
+    cus = resolve_cus(cfg, cli.wifi_ip)
 
     listen_host = cfg["proxy"]["listen_host"]
     socks_port = cfg["proxy"]["listen_port"]
@@ -242,21 +279,24 @@ async def run(cfg, cli):
     created_profile = None
     monitor = None
     rc = 0
-    # The current Wi-Fi IP lives in 'state'; both proxies read it through a
-    # callable -> when Wi-Fi drops/changes IP, the monitor updates it here and
-    # the proxies use the new IP immediately (no restart).
-    state = {"wifi_ip": wifi_ip}
-    bind_cb = lambda: state["wifi_ip"]
+    # The current CUS IP lives in 'state'; both proxies read it through a
+    # callable -> when the link drops/changes IP, the monitor updates it here
+    # and the proxies use the new IP immediately (no restart).
+    state = dict(cus)
+    bind_cb = lambda: state["ip"]
 
     try:
-        # Make LAN/corporate the default route (only the proxy uses Wi-Fi).
+        corp = netdetect.find_corp_lan(cus["iface"], cfg["routing"]["cus_subnet"], cfg["routing"]["lan_interface"])
+        # Keep the corporate LAN the default route (only proxied clients use CUS).
         # Inside try -> finally always restores the metric even if a later step fails.
-        metric_iface = _apply_lan_default(cfg)
-        lan_ip = netdetect.find_lan_ip()
+        metric_iface = _apply_lan_default(cfg, cus, corp)
 
         print("-" * 56)
-        print("  LAN  IP : %s  (default for all other apps = corporate network)" % (lan_ip or "?"))
-        print("  Wi-Fi IP: %s  (proxy binds outbound here = CUS network)" % wifi_ip)
+        if corp:
+            print("  LAN IP : %s on '%s'  (default for all other apps)" % (corp[1], corp[0]))
+        else:
+            print("  LAN    : none detected  (single-NIC: CUS is the only network)")
+        print("  CUS IP : %s via %s  (proxies bind here)" % (cus["ip"], _cus_label(cus)))
         print("-" * 56)
 
         # SOCKS5: the browser path depends on it -> fatal in both modes.
@@ -273,22 +313,22 @@ async def run(cfg, cli):
         if h is not None:
             servers.append(h)
 
-        # Monitor Wi-Fi in parallel: reconnect and update the IP for both proxies on drop.
-        monitor = asyncio.create_task(_monitor_wifi(cfg, state, metric_iface))
+        # Monitor the CUS link in parallel: reconnect / update the IP for both proxies.
+        monitor = asyncio.create_task(_monitor_cus(cfg, state, metric_iface))
 
         if serve:
             print("[coord] proxies running: SOCKS5 %s (browser) | HTTP %s (CLI) -> bind %s"
-                  % (socks_url, http_url, wifi_ip))
+                  % (socks_url, http_url, cus["ip"]))
             print("[coord] open a CUST shell/tool: .venv/Scripts/python.exe cust.py shell")
             print("[coord] running (serve). Ctrl+C to stop and clean up.")
             await _serve_forever_until_ctrlc()
         else:
             if h is not None:
                 print("[coord] proxies running: SOCKS5 %s (browser) | HTTP %s (CLI) -> bind %s"
-                      % (socks_url, http_url, wifi_ip))
+                      % (socks_url, http_url, cus["ip"]))
             else:
                 print("[coord] proxy running: SOCKS5 %s -> bind %s (HTTP proxy could NOT start)"
-                      % (socks_url, wifi_ip))
+                      % (socks_url, cus["ip"]))
             proc, created_profile = _launch_browser(cfg, cli, socks_url)
             print("[coord] running. Close the browser or press Ctrl+C to exit and clean up.")
             await _wait_browser(proc)
@@ -330,7 +370,7 @@ def _cleanup(servers, proc, created_profile, metric_iface=None):
     # 3. Temp profile (best-effort; Edge may hold a lock for a few seconds)
     if created_profile and os.path.isdir(created_profile):
         shutil.rmtree(created_profile, ignore_errors=True)
-    # 4. Restore the Wi-Fi metric (if it was changed)
+    # 4. Restore the CUS interface metric (if it was changed)
     if metric_iface:
         ok = netdetect.restore_interface_metric(metric_iface)
         print("[coord] restore metric '%s' to automatic: %s" % (metric_iface, "OK" if ok else "FAILED"))
@@ -339,14 +379,14 @@ def _cleanup(servers, proc, created_profile, metric_iface=None):
 
 def _parse_args(argv):
     p = argparse.ArgumentParser(
-        description="NetworkCoordinator: one browser goes over Wi-Fi via SOCKS5, everything else stays on LAN."
+        description="NetworkCoordinator: chosen apps go over CUS (Wi-Fi or a wired adapter) via local proxies, everything else stays on the corporate LAN."
     )
     p.add_argument("--config", default=DEFAULT_CONFIG, help="path to config.yaml")
     p.add_argument("--serve", action="store_true",
                    help="only run both proxies (SOCKS5 + HTTP) + monitor, do NOT open a browser; "
                         "keeps running until Ctrl+C so browsers and CUST shells/tools can attach")
     # Config overrides (optional):
-    p.add_argument("--wifi-ip", default=None, help="force the Wi-Fi source IP (skip connecting)")
+    p.add_argument("--wifi-ip", default=None, help="force the CUS source IP (skip detection and connecting)")
     p.add_argument("--browser", default=None, choices=["edge", "chrome"])
     p.add_argument("--incognito", action="store_true", help="force private mode (overrides config)")
     p.add_argument("--no-incognito", action="store_true", help="force private mode OFF (overrides config)")

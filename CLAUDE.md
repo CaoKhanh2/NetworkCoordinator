@@ -39,7 +39,8 @@ uv sync
 .venv\Scripts\python.exe -m core.httpproxy --bind-ip 172.16.20.50   # HTTP proxy only
 .venv\Scripts\python.exe -m core.browser --browser chrome           # browser only (proxy must be up)
 
-# Syntax check (there is no test suite and no linter configured)
+# Unit tests (stdlib unittest; OS calls are faked) and a syntax check. No linter is configured.
+.venv\Scripts\python.exe -m unittest discover -s tests
 .venv\Scripts\python.exe -m py_compile core/*.py guiapp/*.py
 ```
 
@@ -93,20 +94,30 @@ guiapp/controller.py  runs coordinator.run() on a background thread + status pol
 
 ### Coordinator lifecycle
 
-`core/coordinator.py` runs one asyncio loop that: resolves the Wi-Fi IP, optionally raises the
-Wi-Fi interface metric so LAN stays the default route, starts both listeners, launches the browser
-(or waits, in `--serve`), and runs `_monitor_wifi` every ~5 s.
+`core/coordinator.py` runs one asyncio loop that: resolves the CUS interface and IP (Wi-Fi or
+wired), raises that interface's metric when a separate corporate LAN exists (dual-NIC) so the LAN
+stays the default route, starts both listeners, launches the browser (or waits, in `--serve`), and
+runs `_monitor_cus` every ~5 s.
 
 Two details that are easy to break:
 
 - **Blocking calls go through an executor.** `netsh`, PowerShell and `psutil` calls in the monitor
-  are synchronous; `_check_and_recover_wifi` is invoked via `loop.run_in_executor` so the proxies
+  are synchronous; `_check_and_recover_cus` is invoked via `loop.run_in_executor` so the proxies
   keep serving during a reconnect.
-- **Reconnecting resets the metric.** `_check_and_recover_wifi` re-asserts it after every
+- **Reconnecting resets the metric.** `_check_and_recover_cus` re-asserts it after every
   successful reconnect, otherwise Windows silently makes Wi-Fi the default route again.
 
 `_cleanup` must restore the interface metric to `automatic` and remove any temporary browser
 profile. Every exit path — Ctrl+C, browser window closed, fatal error — has to reach it.
+
+### CUS transport
+
+CUS may be Wi-Fi or a wired adapter. `netdetect.detect_cus()` decides which (without
+connecting anything) and both the coordinator (`resolve_cus`) and the GUI poller use it;
+`netdetect.find_corp_lan()` finds the corporate LAN, and `None` means single-NIC mode, where
+the metric is never touched. Interface names are matched **exactly** (`ip_of`) because
+"Ethernet" is a substring of "Ethernet 2". `routing.cus_subnet` (default `172.16.0.0/12`)
+both spots a wired CUS and keeps the corporate-LAN guess away from it.
 
 ### Admin boundary
 
@@ -123,6 +134,8 @@ never needs Admin because it only sets environment variables for a child process
   (`Software`, `On/Off`, `Name`, `SSID`). A non-English Windows breaks that parsing.
 - Run Python through `.venv\Scripts\python.exe` directly rather than activating the venv.
 - `config.yaml` may hold a Wi-Fi password — do not commit or paste it.
+- GUI colors come only from the `P` palette in `guiapp/app.py`, set by role through `self._paint()`
+  (never a raw hex in a widget). `DESIGN.md` documents the Slate Dark system and its contrast rules.
 - `guiapp/config_editor.py` edits `config.yaml` in place without destroying comments or layout;
   keep it that way rather than round-tripping through a YAML dump.
 

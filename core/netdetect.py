@@ -4,6 +4,8 @@ Detection (spec 5.2): based on psutil.net_if_addrs() + net_if_stats().
   - Skips APIPA (169.254.*) and loopback addresses.
   - find_wifi_ip(hint="Wi-Fi"): IPv4 of the interface whose name contains hint.
   - find_lan_ip(): same for the Ethernet adapter (display/verification only).
+  - detect_cus(): which interface carries CUS right now (Wi-Fi, or a wired
+    adapter), and find_corp_lan(): the corporate LAN, if any.
 
 Wi-Fi connect (beyond the original plan, per the "auto-connect, password
 optional" decision): if the machine already has a profile for / is connected
@@ -16,6 +18,7 @@ All runtime messages stay ASCII-only to avoid crashing the cp1252 console on Win
 Standalone: .venv\\Scripts\\python.exe -m core.netdetect
 """
 
+import ipaddress
 import socket
 import subprocess
 import sys
@@ -99,6 +102,99 @@ def find_lan_ip(hint=None):
     """IPv4 of the Ethernet/LAN adapter. `hint` overrides the interface name if needed."""
     hints = [hint] if hint else list(_LAN_HINTS)
     return _find_ip_by_hints(hints, skip_virtual=True)
+
+
+# ---------------------------------------------------------------------------
+# CUS transport: Wi-Fi or a wired adapter
+# ---------------------------------------------------------------------------
+
+_WIRELESS_NAME_HINTS = ("wi-fi", "wifi", "wireless", "wlan")
+_wlan_names = None  # names listed by `netsh wlan show interfaces`, cached once it succeeds
+
+
+def ip_of(name):
+    """IPv4 of the interface with exactly this name, if it is up. None otherwise.
+    (Exact match on purpose: "Ethernet" must not match "Ethernet 2".)"""
+    for ad in list_adapters():
+        if ad["name"].lower() == name.lower() and ad["is_up"] and ad["ipv4"]:
+            return ad["ipv4"]
+    return None
+
+
+def is_wireless(name):
+    """True if `name` is a Wi-Fi adapter: netsh wlan lists it, or its name says so
+    (fallback for when the WLAN service is stopped and netsh lists nothing)."""
+    global _wlan_names
+    if any(h in name.lower() for h in _WIRELESS_NAME_HINTS):
+        return True
+    if _wlan_names is None:
+        rc, out = _run(["netsh", "wlan", "show", "interfaces"])
+        if rc != 0:
+            return False  # not cached: the service may come back
+        _wlan_names = {
+            line.split(":", 1)[1].strip().lower()
+            for line in out.splitlines()
+            if line.strip().lower().startswith("name") and ":" in line
+        }
+    return name.lower() in _wlan_names
+
+
+def in_subnet(ip, subnet):
+    try:
+        return ipaddress.ip_address(ip) in ipaddress.ip_network(subnet, strict=False)
+    except ValueError:
+        return False
+
+
+def find_wired_cus(cus_subnet, exclude=None):
+    """(name, ip) of an up, physical, wired adapter whose IPv4 is in the CUS subnet."""
+    for ad in list_adapters():
+        name = ad["name"]
+        if not (ad["is_up"] and ad["ipv4"]) or _is_virtual(name):
+            continue
+        if exclude and name.lower() == exclude.lower():
+            continue
+        if in_subnet(ad["ipv4"], cus_subnet) and not is_wireless(name):
+            return name, ad["ipv4"]
+    return None
+
+
+def find_corp_lan(cus_iface, cus_subnet, hint="Ethernet"):
+    """(name, ip) of the corporate LAN: an up, physical, wired adapter that is not
+    the CUS interface and whose IP is outside the CUS subnet. Tries `hint`
+    (routing.lan_interface) by exact name first. None means single-NIC CUS mode."""
+    adapters = [
+        ad for ad in list_adapters()
+        if ad["is_up"] and ad["ipv4"] and not _is_virtual(ad["name"])
+        and ad["name"].lower() != (cus_iface or "").lower()
+        and not in_subnet(ad["ipv4"], cus_subnet)
+        and not is_wireless(ad["name"])
+    ]
+    adapters.sort(key=lambda ad: ad["name"].lower() != (hint or "").lower())
+    return (adapters[0]["name"], adapters[0]["ipv4"]) if adapters else None
+
+
+def detect_cus(iface, ssid, cus_subnet):
+    """Where CUS is right now, WITHOUT connecting anything.
+
+    Returns {"kind": "wifi" | "lan", "iface", "ip", "ssid"}; "ip" is None when
+    CUS is not usable yet. Order:
+      1. `iface` (wifi.interface) is a wired adapter -> that adapter.
+      2. Wi-Fi is connected to `ssid` with an IP -> Wi-Fi.
+      3. Another wired adapter has an IP in `cus_subnet` -> that adapter
+         (CUS cable plugged in while Wi-Fi is down).
+      4. Otherwise Wi-Fi with ip=None; the caller may connect it.
+    """
+    if not is_wireless(iface):
+        return {"kind": "lan", "iface": iface, "ip": ip_of(iface), "ssid": None}
+    cur = get_current_ssid(iface)
+    ip = find_wifi_ip(iface) if cur == ssid else None
+    if ip:
+        return {"kind": "wifi", "iface": iface, "ip": ip, "ssid": cur}
+    wired = find_wired_cus(cus_subnet, exclude=iface)
+    if wired:
+        return {"kind": "lan", "iface": wired[0], "ip": wired[1], "ssid": None}
+    return {"kind": "wifi", "iface": iface, "ip": None, "ssid": cur}
 
 
 # ---------------------------------------------------------------------------
@@ -356,6 +452,8 @@ def _main():
     print("LAN  IP  : %s" % (lan or "(not found)"))
     cur = get_current_ssid()
     print("Current SSID (Wi-Fi): %s" % (cur or "(not connected)"))
+    wired = find_wired_cus("172.16.0.0/12")
+    print("Wired CUS (172.16.0.0/12): %s" % ("%s %s" % wired if wired else "(none)"))
 
 
 if __name__ == "__main__":

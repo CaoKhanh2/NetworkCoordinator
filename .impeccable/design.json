@@ -1,0 +1,468 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-10-29T04:36:00+00:00",
+  "title": "Design System: NetworkCoordinator",
+  "extensions": {
+    "colorMeta": {
+      "slate-night": {
+        "role": "neutral",
+        "displayName": "Slate Night",
+        "canonical": "#0F172A",
+        "tonalRamp": [
+          "#161B28",
+          "#283452",
+          "#364C80",
+          "#4162B1",
+          "#6B85C4",
+          "#9AABD1",
+          "#C6CEE2",
+          "#EFF1F6"
+        ]
+      },
+      "slate-panel": {
+        "role": "neutral",
+        "displayName": "Slate Panel",
+        "canonical": "#1E293B",
+        "tonalRamp": [
+          "#181D25",
+          "#2E394B",
+          "#425575",
+          "#5370A0",
+          "#7990B6",
+          "#A3B1C9",
+          "#CBD2DD",
+          "#F0F2F5"
+        ]
+      },
+      "slate-rule": {
+        "role": "neutral",
+        "displayName": "Slate Rule",
+        "canonical": "#334155",
+        "tonalRamp": [
+          "#1A1E23",
+          "#323B48",
+          "#48586F",
+          "#5C7497",
+          "#8093AF",
+          "#A7B3C4",
+          "#CDD3DB",
+          "#F0F2F4"
+        ]
+      },
+      "slate-edge": {
+        "role": "neutral",
+        "displayName": "Slate Edge",
+        "canonical": "#64748B",
+        "tonalRamp": [
+          "#1C1E22",
+          "#363C44",
+          "#4E5968",
+          "#66768D",
+          "#8895A7",
+          "#ACB4BF",
+          "#CFD3D9",
+          "#F1F2F3"
+        ]
+      },
+      "field-ink": {
+        "role": "neutral",
+        "displayName": "Field Ink",
+        "canonical": "#0B1220",
+        "tonalRamp": [
+          "#151C28",
+          "#273653",
+          "#354E81",
+          "#4066B3",
+          "#6A88C5",
+          "#9AACD2",
+          "#C6CFE2",
+          "#EFF1F6"
+        ]
+      },
+      "snow": {
+        "role": "primary",
+        "displayName": "Snow",
+        "canonical": "#F8FAFC",
+        "tonalRamp": [
+          "#171F26",
+          "#2B3D4F",
+          "#3C5B7A",
+          "#4A79A9",
+          "#7298BD",
+          "#9FB6CD",
+          "#C9D4E0",
+          "#EFF2F5"
+        ]
+      },
+      "mist": {
+        "role": "neutral",
+        "displayName": "Mist",
+        "canonical": "#94A3B8",
+        "tonalRamp": [
+          "#1B1E22",
+          "#343B46",
+          "#4B586B",
+          "#617591",
+          "#8594AA",
+          "#AAB4C1",
+          "#CED3DA",
+          "#F1F2F4"
+        ]
+      },
+      "dim-slate": {
+        "role": "neutral",
+        "displayName": "Dim Slate",
+        "canonical": "#64748B",
+        "tonalRamp": [
+          "#1C1E22",
+          "#363C44",
+          "#4E5968",
+          "#66768D",
+          "#8895A7",
+          "#ACB4BF",
+          "#CFD3D9",
+          "#F1F2F3"
+        ]
+      },
+      "signal-emerald": {
+        "role": "secondary",
+        "displayName": "Signal Emerald",
+        "canonical": "#10B981",
+        "tonalRamp": [
+          "#0F2F24",
+          "#17634A",
+          "#199D71",
+          "#16DD9B",
+          "#49E6B2",
+          "#85E6C6",
+          "#BCECDC",
+          "#ECF8F4"
+        ]
+      },
+      "signal-amber": {
+        "role": "secondary",
+        "displayName": "Signal Amber",
+        "canonical": "#F59E0B",
+        "tonalRamp": [
+          "#30230D",
+          "#664713",
+          "#A36E13",
+          "#E6950C",
+          "#EEAE41",
+          "#EBC381",
+          "#EEDBBA",
+          "#F9F4EC"
+        ]
+      },
+      "signal-rose": {
+        "role": "secondary",
+        "displayName": "Signal Rose",
+        "canonical": "#F43F5E",
+        "tonalRamp": [
+          "#300E13",
+          "#651522",
+          "#A1152D",
+          "#E31034",
+          "#EB4461",
+          "#E98294",
+          "#EEBAC3",
+          "#F9ECEE"
+        ]
+      },
+      "rose-text": {
+        "role": "neutral",
+        "displayName": "Rose Text",
+        "canonical": "#FB7185",
+        "tonalRamp": [
+          "#310D12",
+          "#67121F",
+          "#A51127",
+          "#E9092A",
+          "#F03F59",
+          "#EC7F8F",
+          "#EFB9C1",
+          "#F9ECEE"
+        ]
+      },
+      "primary-hover": {
+        "role": "neutral",
+        "displayName": "Primary Hover",
+        "canonical": "#E2E8F0",
+        "tonalRamp": [
+          "#191E25",
+          "#2F3B4B",
+          "#425874",
+          "#54749F",
+          "#7A93B5",
+          "#A3B3C8",
+          "#CBD3DD",
+          "#F0F2F4"
+        ]
+      },
+      "primary-pressed": {
+        "role": "neutral",
+        "displayName": "Primary Pressed",
+        "canonical": "#CBD5E1",
+        "tonalRamp": [
+          "#1A1E24",
+          "#313C49",
+          "#465970",
+          "#5A7699",
+          "#7E95B1",
+          "#A6B4C5",
+          "#CCD3DC",
+          "#F0F2F4"
+        ]
+      },
+      "chip-pressed": {
+        "role": "neutral",
+        "displayName": "Chip Pressed",
+        "canonical": "#475569",
+        "tonalRamp": [
+          "#1B1E22",
+          "#343B46",
+          "#4C586A",
+          "#627590",
+          "#8594AA",
+          "#ABB4C1",
+          "#CED3DA",
+          "#F1F2F4"
+        ]
+      },
+      "terminal-black": {
+        "role": "neutral",
+        "displayName": "Terminal Black",
+        "canonical": "#090D16",
+        "tonalRamp": [
+          "#171C27",
+          "#2A3650",
+          "#3A4E7C",
+          "#4866AB",
+          "#7088BF",
+          "#9EACCE",
+          "#C8CFE0",
+          "#EFF1F5"
+        ]
+      },
+      "terminal-ink": {
+        "role": "neutral",
+        "displayName": "Terminal Ink",
+        "canonical": "#E2E8F0",
+        "tonalRamp": [
+          "#191E25",
+          "#2F3B4B",
+          "#425874",
+          "#54749F",
+          "#7A93B5",
+          "#A3B3C8",
+          "#CBD3DD",
+          "#F0F2F4"
+        ]
+      },
+      "log-cyan": {
+        "role": "neutral",
+        "displayName": "Log Cyan",
+        "canonical": "#22D3EE",
+        "tonalRamp": [
+          "#0E2B2F",
+          "#165963",
+          "#188C9E",
+          "#14C4DF",
+          "#47D3E8",
+          "#84DAE7",
+          "#BBE6ED",
+          "#ECF7F8"
+        ]
+      },
+      "log-blue": {
+        "role": "neutral",
+        "displayName": "Log Blue",
+        "canonical": "#60A5FA",
+        "tonalRamp": [
+          "#0D1D30",
+          "#133867",
+          "#1253A4",
+          "#0A6EE8",
+          "#408EF0",
+          "#80B0EC",
+          "#B9D1EF",
+          "#ECF2F9"
+        ]
+      },
+      "log-violet": {
+        "role": "neutral",
+        "displayName": "Log Violet",
+        "canonical": "#A78BFA",
+        "tonalRamp": [
+          "#160D30",
+          "#281466",
+          "#3813A3",
+          "#440DE6",
+          "#6D42EE",
+          "#9C81EB",
+          "#C7BAEE",
+          "#EFECF9"
+        ]
+      },
+      "log-emerald": {
+        "role": "neutral",
+        "displayName": "Log Emerald",
+        "canonical": "#34D399",
+        "tonalRamp": [
+          "#122B22",
+          "#205A45",
+          "#298D69",
+          "#2DC58E",
+          "#5BD4A8",
+          "#91DBC0",
+          "#C2E7D9",
+          "#EEF7F3"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "Status banner sentence only."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Card titles."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Labels, keys, buttons, run status, warnings."
+      },
+      "data": {
+        "displayName": "Data",
+        "purpose": "IPs, SSIDs, adapter names, egress result."
+      },
+      "log": {
+        "displayName": "Log",
+        "purpose": "Terminal pane."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "ADMIN pill."
+      }
+    },
+    "shadows": []
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The one filled action: Start serve mode.",
+      "html": "<button class=\"ds-btn-primary\">Start serve mode</button>",
+      "css": ".ds-btn-primary { background: #F8FAFC; color: #0F172A; border: 1px solid #F8FAFC; padding: 7px 16px; font: 700 9pt 'Segoe UI', sans-serif; border-radius: 0; cursor: pointer; } .ds-btn-primary:hover { background: #E2E8F0; } .ds-btn-primary:active { background: #CBD5E1; } .ds-btn-primary:focus-visible { outline: 1px dotted #64748B; outline-offset: 2px; } .ds-btn-primary:disabled { background: #334155; color: #64748B; border-color: #334155; }"
+    },
+    {
+      "name": "Danger Button",
+      "kind": "button",
+      "refersTo": "button-danger",
+      "description": "Stop the proxies and clean up.",
+      "html": "<button class=\"ds-btn-danger\">Stop</button>",
+      "css": ".ds-btn-danger { background: #1E293B; color: #FB7185; border: 1px solid #A23650; padding: 7px 14px; font: 700 9pt 'Segoe UI', sans-serif; border-radius: 0; cursor: pointer; } .ds-btn-danger:hover { background: #432333; } .ds-btn-danger:focus-visible { outline: 1px dotted #64748B; outline-offset: 2px; }"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Settings, Start with browser, Check egress.",
+      "html": "<button class=\"ds-btn-secondary\">Check egress</button>",
+      "css": ".ds-btn-secondary { background: #1E293B; color: #F8FAFC; border: 1px solid #64748B; padding: 6px 12px; font: 400 9pt 'Segoe UI', sans-serif; border-radius: 0; cursor: pointer; } .ds-btn-secondary:hover { background: #334155; } .ds-btn-secondary:active { background: #475569; } .ds-btn-secondary:focus-visible { outline: 1px dotted #64748B; outline-offset: 2px; }"
+    },
+    {
+      "name": "Launcher Chip",
+      "kind": "chip",
+      "refersTo": "launcher-chip",
+      "description": "Launch via CUS dock buttons.",
+      "html": "<button class=\"ds-chip\"><svg width=\"18\" height=\"18\" viewBox=\"0 0 18 18\" fill=\"#F8FAFC\" aria-hidden=\"true\"><polygon points=\"9,0.6 10.2,6.1 14.9,3.1 11.9,7.8 17.4,9 11.9,10.2 14.9,14.9 10.2,11.9 9,17.4 7.8,11.9 3.1,14.9 6.1,10.2 0.6,9 6.1,7.8 3.1,3.1 7.8,6.1\"/></svg>Claude</button>",
+      "css": ".ds-chip { background: #1E293B; color: #F8FAFC; border: 1px solid #334155; padding: 6px 10px; display: inline-flex; align-items: center; gap: 7px; font: 400 9pt 'Segoe UI', sans-serif; border-radius: 0; cursor: pointer; } .ds-chip:hover { background: #334155; } .ds-chip:active { background: #475569; } .ds-chip:focus-visible { outline: 1px dotted #64748B; outline-offset: 2px; }"
+    },
+    {
+      "name": "Status Banner",
+      "kind": "custom",
+      "description": "The window's one-line answer, tinted by state.",
+      "html": "<div class=\"ds-banner\"><span class=\"ds-dot\">&#9679;</span><span class=\"ds-head\">Ready: launched tools leave via CUS</span><span class=\"ds-admin\">ADMIN</span></div>",
+      "css": ".ds-banner { display: flex; align-items: center; gap: 10px; background: #0F2E33; border: 1px solid #12705A; padding: 10px 14px; } .ds-dot { color: #10B981; font-size: 13pt; } .ds-head { flex: 1; color: #F8FAFC; font: 700 12pt 'Segoe UI', sans-serif; } .ds-admin { color: #10B981; background: #0E2C30; font: 700 8pt 'Cascadia Mono', Consolas, monospace; padding: 2px 8px; }"
+    },
+    {
+      "name": "Network Card",
+      "kind": "card",
+      "refersTo": "card",
+      "description": "Corporate LAN / CUS card with key-value rows and proxy pills.",
+      "html": "<div class=\"ds-card\"><div class=\"ds-card-title\">CUS (Wi-Fi: VH_P1_CUST)</div><div class=\"ds-card-sub\">Proxied tools only, bound to the CUS IP</div><div class=\"ds-row\"><span>CUS IP</span><b>172.16.21.18</b></div><span class=\"ds-pill\">SOCKS5 :1080&nbsp; on</span></div>",
+      "css": ".ds-card { background: #1E293B; border: 1px solid #334155; padding: 12px 14px; color: #F8FAFC; font: 400 9pt 'Segoe UI', sans-serif; } .ds-card-title { font-weight: 700; font-size: 10pt; } .ds-card-sub { color: #94A3B8; margin-bottom: 8px; } .ds-row { display: flex; gap: 12px; margin: 2px 0 8px; } .ds-row span { color: #94A3B8; } .ds-row b { font: 400 10pt 'Cascadia Mono', Consolas, monospace; } .ds-pill { color: #10B981; background: #1B3D3E; font: 400 9pt 'Cascadia Mono', Consolas, monospace; padding: 2px 8px; }"
+    },
+    {
+      "name": "Input",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "Settings field (SSID, password).",
+      "html": "<input class=\"ds-input\" value=\"VH_P1_CUST\">",
+      "css": ".ds-input { background: #0B1220; color: #F8FAFC; border: 1px solid #64748B; padding: 4px; font: 400 9pt 'Segoe UI', sans-serif; border-radius: 0; caret-color: #F8FAFC; } .ds-input:focus-visible { outline: none; border-color: #F8FAFC; }"
+    },
+    {
+      "name": "Terminal",
+      "kind": "custom",
+      "refersTo": "terminal",
+      "description": "Log pane with prefix coloring.",
+      "html": "<pre class=\"ds-term\"><span class=\"c\">[gui]</span> opened console: cust.py claude\n<span class=\"b\">[coord]</span> SOCKS5 listening on <b>127.0.0.1:1080</b>\n<span class=\"w\">[coord] WARNING: could not set the metric</span></pre>",
+      "css": ".ds-term { background: #090D16; color: #E2E8F0; font: 400 9pt 'Cascadia Mono', Consolas, monospace; padding: 8px 10px; margin: 0; } .ds-term .c { color: #22D3EE; } .ds-term .b { color: #60A5FA; } .ds-term b { color: #FFFFFF; font-weight: 400; } .ds-term .w { color: #F59E0B; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Night Shift Console",
+    "overview": "A small instrument panel that lives beside an IDE all day. It speaks only when something matters: the window is a quiet field of deep slate, and color is spent almost entirely on network state. One glance at the banner answers the only question that counts, \"can I launch a tool through CUS right now?\", and everything below it is evidence for that answer.\n\nThe system is dense and flat, closer to a terminal than to a web dashboard. Surfaces separate by tone and a single hairline, never by shadow. Data that a person compares or copies (IPs, SSIDs, ports, the egress result) is set in monospace so it scans like log output; prose and controls stay in the Windows UI face so the window still feels native. Built with Tkinter and `ttk` \"clam\" only (stdlib), so every visual idea has to survive without radii, shadows, gradients or animation.",
+    "keyCharacteristics": [
+      "Deep slate canvas with one elevated tone for cards, the dock and controls.",
+      "State color (emerald / amber / rose) is the only saturated color outside the log.",
+      "Monospace for every value a person reads character by character.",
+      "Square corners and 1px rules; depth comes from tone, not shadow.",
+      "Compact: works at 680 x 620 next to an editor."
+    ],
+    "rules": [
+      {
+        "name": "The Signal Budget Rule",
+        "body": "Emerald, amber and rose mean network state and nothing else. Never use them for decoration, branding or emphasis.",
+        "section": "colors"
+      },
+      {
+        "name": "The Words Too Rule",
+        "body": "Every state color travels with a word (\"on\"/\"off\", \"ADMIN\"/\"NO ADMIN\", the headline). Color is never the only signal.",
+        "section": "colors"
+      },
+      {
+        "name": "The Twelve Percent Rule",
+        "body": "Tinted backgrounds (pills, the admin badge) are the state color at 12% over the surface. Stronger tints push pill text below 4.5:1. The banner uses 14% over the canvas with Snow text.",
+        "section": "colors"
+      },
+      {
+        "name": "The Copyable Value Rule",
+        "body": "If a person might type it into another tool (an IP, port, SSID, adapter name), set it in the data font.",
+        "section": "typography"
+      },
+      {
+        "name": "The Tone Not Shadow Rule",
+        "body": "To lift something, move it one tonal step and give it a 1px rule. Never add a drop shadow, glow or gradient.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "take every color from the palette `P` in `guiapp/app.py` by role (`self._paint(widget, fg=\"muted\")`); never hard-code a hex in a widget.",
+      "keep text at or above 4.5:1 and control borders at or above 3:1; recheck any new tinted background.",
+      "put state into words as well as color (pills say \"on\"/\"off\", the banner says what is wrong).",
+      "set IPs, ports, SSIDs and adapter names in Cascadia Mono.",
+      "keep the 12px gutter and check new UI at 680 x 620."
+    ],
+    "donts": [
+      "use emerald, amber or rose for anything except network state.",
+      "use Signal Rose (#F43F5E) as text; use Rose Text.",
+      "add shadows, gradients, glows or rounded-corner images to fake depth.",
+      "add a second filled primary button; Snow belongs to \"Start serve mode\" alone.",
+      "add GUI packages beyond the standard library (`tkinter` / `ttk`)."
+    ]
+  }
+}

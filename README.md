@@ -97,7 +97,7 @@ All settings live in `config.yaml`:
 wifi:
   ssid: "VH_P1_CUST"     # CUS network SSID
   password: ""           # empty if Windows already has a saved profile
-  interface: "Wi-Fi"     # Wi-Fi adapter name
+  interface: "Wi-Fi"     # CUS adapter: Wi-Fi, or a wired one such as "Ethernet 2"
   bind_ip: ""            # empty -> detect the Wi-Fi IPv4
 
 proxy:
@@ -110,7 +110,8 @@ proxy:
 routing:
   prefer_lan_default: true   # keep the corporate LAN as the default route (NEEDS ADMIN)
   lan_interface: "Ethernet"  # corporate LAN adapter name
-  wifi_high_metric: 700      # temporary Wi-Fi metric
+  wifi_high_metric: 700      # temporary metric for the CUS interface
+  cus_subnet: "172.16.0.0/12" # finds a wired CUS; tells the corporate LAN apart
 
 browser:
   type: "chrome"         # chrome | edge
@@ -192,6 +193,24 @@ The sign-in page opens in the machine's **default browser**, which is on the **L
 - **(b)** Copy the sign-in URL the CLI prints and paste it into the **CUS browser window**. The `127.0.0.1` callback still works (it is in `NO_PROXY`).
 
 > Bonus: traffic over CUS is **not SSL-inspected by LGIT**, so Claude Code does **not** need `NODE_EXTRA_CA_CERTS`.
+
+## CUS over a cable
+
+CUS does not have to be Wi-Fi. The tool picks the CUS interface like this:
+
+1. `wifi.interface` names a **wired** adapter (e.g. `"Ethernet 2"`): use it. No SSID, no `netsh wlan`.
+2. Wi-Fi is connected to `wifi.ssid`: use Wi-Fi.
+3. Wi-Fi is not connected, but a wired adapter has an IP in `routing.cus_subnet`: use that adapter.
+4. Otherwise connect Wi-Fi as before.
+
+Both proxies bind to that interface's IP either way, and the GUI shows the transport (`CUS (Wi-Fi: VH_P1_CUST)` or `CUS (LAN: Ethernet 2)`).
+
+| Setup | Metric | Result |
+|---|---|---|
+| **Dual-NIC:** corporate LAN + CUS (Wi-Fi or cable) | The CUS interface metric is raised (Admin) | Other apps stay on the corporate LAN; proxied tools use CUS |
+| **Single-NIC:** only CUS is connected | Left alone | Everything uses CUS anyway; the proxies still run, so "Launch via CUS" keeps working |
+
+If a wired CUS loses its IP (cable unplugged), the proxies refuse new connections until it comes back, then switch to the new IP automatically. The mode (dual or single) is decided at start: plugging the corporate LAN in later needs a restart of the proxies to apply the metric.
 
 ## Why Admin (routing)
 
