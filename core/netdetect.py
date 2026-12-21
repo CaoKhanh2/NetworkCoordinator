@@ -288,10 +288,7 @@ def enable_wifi_radio(interface="Wi-Fi", timeout=8):
     """Turn the Wi-Fi radio back on (Software On) via WinRT. Returns True if it is on."""
     if radio_software_on(interface) is True:
         return True
-    proc = subprocess.run(
-        ["powershell", "-NoProfile", "-NonInteractive", "-Command", _RADIO_ON_PS],
-        capture_output=True, text=True, errors="ignore",
-    )
+    proc = _powershell(_RADIO_ON_PS)
     out = (proc.stdout or "") + (proc.stderr or "")
     if "NOWIFI" in out:
         raise RuntimeError("No Wi-Fi radio found on this machine.")
@@ -304,8 +301,13 @@ def enable_wifi_radio(interface="Wi-Fi", timeout=8):
 
 
 def _profile_exists(ssid):
+    """True if a profile named exactly `ssid` exists (lines like 'All User Profile : NAME')."""
     _, out = _run(["netsh", "wlan", "show", "profiles"])
-    return ssid.lower() in out.lower()
+    for line in out.splitlines():
+        key, sep, name = line.partition(":")
+        if sep and "profile" in key.lower() and name.strip().lower() == ssid.lower():
+            return True
+    return False
 
 
 def _add_profile(ssid, password):
@@ -313,7 +315,9 @@ def _add_profile(ssid, password):
     import os
     import tempfile
 
-    xml = _PROFILE_XML.format(ssid=ssid, password=password)
+    from xml.sax.saxutils import escape
+
+    xml = _PROFILE_XML.format(ssid=escape(ssid), password=escape(password))
     fd, path = tempfile.mkstemp(suffix=".xml", text=True)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -401,30 +405,33 @@ def is_admin():
         return False
 
 
+def _powershell(cmd, alias=None):
+    """Run a PowerShell command. `alias` reaches it as $env:NC_ALIAS, never spliced
+    into the command text, so a quote in an interface name cannot inject code."""
+    import os
+
+    env = dict(os.environ)
+    if alias is not None:
+        env["NC_ALIAS"] = alias
+    return subprocess.run(
+        ["powershell", "-NoProfile", "-NonInteractive", "-Command", cmd],
+        capture_output=True, text=True, errors="ignore", env=env,
+    )
+
+
 def set_interface_metric(alias, metric):
     """Set a static interface metric (disables AutomaticMetric). Returns True on success."""
     cmd = (
-        "Set-NetIPInterface -InterfaceAlias '%s' -AddressFamily IPv4 "
-        "-InterfaceMetric %d" % (alias, int(metric))
+        "Set-NetIPInterface -InterfaceAlias $env:NC_ALIAS -AddressFamily IPv4 "
+        "-InterfaceMetric %d" % int(metric)
     )
-    proc = subprocess.run(
-        ["powershell", "-NoProfile", "-NonInteractive", "-Command", cmd],
-        capture_output=True, text=True, errors="ignore",
-    )
-    return proc.returncode == 0
+    return _powershell(cmd, alias).returncode == 0
 
 
 def restore_interface_metric(alias):
     """Set the interface back to AutomaticMetric (original state). Returns True on success."""
-    cmd = (
-        "Set-NetIPInterface -InterfaceAlias '%s' -AddressFamily IPv4 "
-        "-AutomaticMetric Enabled" % alias
-    )
-    proc = subprocess.run(
-        ["powershell", "-NoProfile", "-NonInteractive", "-Command", cmd],
-        capture_output=True, text=True, errors="ignore",
-    )
-    return proc.returncode == 0
+    cmd = "Set-NetIPInterface -InterfaceAlias $env:NC_ALIAS -AddressFamily IPv4 -AutomaticMetric Enabled"
+    return _powershell(cmd, alias).returncode == 0
 
 
 def default_route_interface():
@@ -433,11 +440,7 @@ def default_route_interface():
         "(Find-NetRoute -RemoteIPAddress '1.1.1.1' | "
         "Select-Object -First 1 -ExpandProperty InterfaceAlias)"
     )
-    proc = subprocess.run(
-        ["powershell", "-NoProfile", "-NonInteractive", "-Command", cmd],
-        capture_output=True, text=True, errors="ignore",
-    )
-    return (proc.stdout or "").strip() or None
+    return (_powershell(cmd).stdout or "").strip() or None
 
 
 def _main():
