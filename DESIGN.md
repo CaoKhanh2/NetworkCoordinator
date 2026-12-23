@@ -193,7 +193,7 @@ Square corners throughout (0px); `ttk` clam and `tk` widgets have no radius, and
 - **Focus:** a 1px focus ring in Dim Slate plus a Slate Edge border.
 
 ### Launcher Chips (Launch via CUS dock)
-- **Style:** Slate Panel chips with a Slate Rule outline, sized to their content (6px 10px padding). Each leads with an 18px Snow icon, 7px before the label: globe (Browser), half-filled shield (Incognito), `>_` prompt (CUST shell), 8-point sparkle (Claude), hexagon with bolt (Codex).
+- **Style:** Slate Panel chips with a Slate Rule outline, sized to their content (6px 10px padding). Each leads with an 18px Snow icon, 7px before the label: globe (Browser), half-filled shield (Incognito), `>_` prompt (CUST shell), 8-point sparkle (Claude), hexagon with bolt (Codex), Z stroke (Zed), folded ribbon (VS Code).
 - **Icons:** drawn in code as geometry (`ICON_SHAPES` in `guiapp/app.py`), rasterized with 4x4 supersampling, edges blended toward Slate Panel, empty pixels transparent. Monochrome on purpose: icon color never signals state.
 - **State:** hover Slate Rule, pressed chip-pressed, disabled Dim Slate text while no proxy is running.
 

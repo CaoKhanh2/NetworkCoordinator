@@ -76,7 +76,8 @@ def load_config(path):
             "no_proxy": list(launcher.get("no_proxy") or [
                 "localhost", "127.0.0.1", "::1", "10.0.0.0/8", "192.168.0.0/16",
             ]),
-            "apps": dict(launcher.get("apps") or {"claude": "claude", "codex": "codex"}),
+            "apps": {"claude": "claude", "codex": "codex", "zed": "zed", "vscode": "code",
+                     **(launcher.get("apps") or {})},
         },
     }
 

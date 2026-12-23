@@ -11,7 +11,8 @@ Windows dark title bar. Layout, top to bottom:
   - Proxies row: "Start serve mode" (primary), Stop, "Start with browser"
     (secondary; its browser window is tied to the proxies' lifetime), Settings.
   - "Launch via CUS" dock: Browser / Incognito (each an independent
-    `python -m core.browser` process), CUST shell, Claude, Codex.
+    `python -m core.browser` process), CUST shell, Claude, Codex,
+    Zed, VS Code.
   - Collapsible Settings: a few config.yaml fields.
   - Tabbed terminal: the Log (prefixes, addresses and errors colored), plus one
     tab per browser opened from the GUI.
@@ -42,7 +43,7 @@ import tkinter as tk
 from tkinter import font as tkfont
 from tkinter import messagebox, ttk
 
-from core import coordinator, netdetect
+from core import coordinator, cust, netdetect
 
 from .config_editor import save_quick_config
 from .controller import BASE_DIR, CONFIG_PATH, ProxyController, SimpleCli, StatusPoller, _TeeWriter, _venv_python
@@ -169,7 +170,19 @@ def _hex_bolt(x, y):
     return _edge_dist(x, y, _HEX) <= 0.85 or _inside(x, y, _BOLT)
 
 
-ICON_SHAPES = {"browser": _globe, "incognito": _shield, "shell": _prompt, "claude": _sparkle, "codex": _hex_bolt}
+def _zed(x, y):
+    return min(_seg_dist(x, y, 3.5, 4, 14.5, 4), _seg_dist(x, y, 14.5, 4, 3.5, 14),
+               _seg_dist(x, y, 3.5, 14, 14.5, 14)) <= 1.1
+
+
+def _vscode(x, y):
+    # Ribbon: a solid right spine and a "<" folded into it.
+    return 12.4 <= x <= 15.6 and 2 <= y <= 16 or min(
+        _seg_dist(x, y, 12.6, 3.2, 2.8, 11.6), _seg_dist(x, y, 12.6, 14.8, 2.8, 6.4)) <= 1.1
+
+
+ICON_SHAPES = {"browser": _globe, "incognito": _shield, "shell": _prompt, "claude": _sparkle, "codex": _hex_bolt,
+               "zed": _zed, "vscode": _vscode}
 
 
 def _icon(master, shape, fg, bg, ss=4):
@@ -200,8 +213,8 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("NetworkCoordinator")
-        self.geometry("760x680")
-        self.minsize(680, 620)
+        self.geometry("840x680")
+        self.minsize(820, 620)
 
         self._log_queue = queue.Queue()
         self._status_queue = queue.Queue()
@@ -517,6 +530,8 @@ class App(tk.Tk):
         self.btn_cust_shell = launcher("shell", "CUST shell", lambda: self._open_console("shell"), gap=12)
         self.btn_cust_claude = launcher("claude", "Claude", lambda: self._open_console("claude"))
         self.btn_cust_codex = launcher("codex", "Codex", lambda: self._open_console("codex"))
+        self.btn_cust_zed = launcher("zed", "Zed", lambda: self._open_console("zed"))
+        self.btn_cust_vscode = launcher("vscode", "VS Code", self._open_vscode)
 
         # -- Settings (hidden by default, rarely changed) -----------------------
         self.settings_frame = cfg_frame = ttk.LabelFrame(self, text="Settings", padding=(10, 6, 10, 10))
@@ -681,7 +696,8 @@ class App(tk.Tk):
         self.btn_stop.config(state="normal" if running else "disabled")
         for b in (
             self.btn_browser_normal, self.btn_browser_incognito,
-            self.btn_cust_shell, self.btn_cust_claude, self.btn_cust_codex,
+            self.btn_cust_shell, self.btn_cust_claude, self.btn_cust_codex, self.btn_cust_zed,
+            self.btn_cust_vscode,
         ):
             b.config(state="normal" if can_launch else "disabled")
         if not self._egress_busy:
@@ -767,6 +783,15 @@ class App(tk.Tk):
             self._append_log("[gui] opened console: cust.py %s\n" % app)
         except Exception as exc:  # noqa: BLE001
             messagebox.showerror("Console not opened", "Could not start cust.py %s:\n%s" % (app, _reason(exc)))
+
+    def _open_vscode(self):
+        # Checked here too: the console closes before its error can be read.
+        if cust.vscode_conflict(cust.app_argv(self.cfg, "vscode")):
+            messagebox.showwarning("VS Code is already open",
+                                   "An open VS Code keeps its current network.\n\n"
+                                   "Close all VS Code windows, then try again.")
+            return
+        self._open_console("vscode")
 
     def _check_egress(self):
         if self._egress_busy:

@@ -31,6 +31,8 @@ import subprocess
 import sys
 import urllib.request
 
+import psutil
+
 from . import coordinator
 
 # Proxy variables set for the child (upper + lower case, since tools read them inconsistently).
@@ -83,8 +85,11 @@ def _pick_shell(cfg):
 
 
 def _resolve_argv(argv):
-    """Resolve argv[0] via PATH. .cmd/.bat (npm shims: claude.cmd...) must run via
-    'cmd /c' because CreateProcess does not run batch files itself. Returns argv for subprocess."""
+    """Resolve argv[0] via PATH. .cmd/.bat (npm shims: claude.cmd..., code.cmd) run via cmd.
+    Returns argv for subprocess: a list, or a ready command line for batch files.
+
+    /s plus the outer quotes keep cmd from stripping the inner ones, which breaks
+    "...\\Microsoft VS Code\\bin\\code.cmd" as soon as another argument is quoted too."""
     if not argv:
         return argv
     exe = shutil.which(argv[0])
@@ -92,8 +97,35 @@ def _resolve_argv(argv):
         return argv  # let subprocess report a clear error
     low = exe.lower()
     if low.endswith(".cmd") or low.endswith(".bat"):
-        return ["cmd", "/c", exe] + list(argv[1:])
+        return 'cmd /s /c "%s"' % subprocess.list2cmdline([exe] + list(argv[1:]))
     return [exe] + list(argv[1:])
+
+
+def app_argv(cfg, name):
+    """Command line of a launcher.apps entry, as a list."""
+    base = cfg["launcher"]["apps"][name]
+    return base.split() if isinstance(base, str) else list(base)
+
+
+def _vscode_flags(cfg):
+    """VS Code's window is Chromium, which ignores HTTP_PROXY on Windows: it needs the
+    proxy as flags. Extensions and terminals still get it from the environment."""
+    return ["--proxy-server=" + _http_proxy_url(cfg),
+            "--proxy-bypass-list=" + ";".join(cfg["launcher"]["no_proxy"])]
+
+
+def vscode_conflict(argv):
+    """True if VS Code is already open: it would take over the launch and ignore the proxy.
+
+    A separate --user-data-dir is its own instance, so it never conflicts. code.lock holds
+    the main process PID; it can be stale after a crash, hence the process name check."""
+    if any(a.startswith("--user-data-dir") for a in argv):
+        return False
+    try:
+        with open(os.path.join(os.environ.get("APPDATA", ""), "Code", "code.lock")) as f:
+            return psutil.Process(int(f.read())).name().lower() == "code.exe"
+    except (OSError, ValueError, psutil.Error):
+        return False
 
 
 def _spawn(argv, env):
@@ -146,7 +178,7 @@ def _print_usage():
     print("  run -- <cmd...>  run one command with the proxy env")
     print("  check            test egress through the proxy (prints the CUS public IP)")
     print("  env              print set-variable lines to source by hand")
-    print("  <app>            run an app from launcher.apps (e.g. claude, codex)")
+    print("  <app>            run an app from launcher.apps (e.g. claude, codex, zed, vscode)")
 
 
 def main(argv=None):
@@ -204,10 +236,15 @@ def main(argv=None):
     # cmd is an app name from launcher.apps (e.g. 'claude', 'codex').
     apps = cfg["launcher"]["apps"]
     if cmd in apps:
-        base = apps[cmd]
-        base_argv = base.split() if isinstance(base, str) else list(base)
+        app = app_argv(cfg, cmd) + rest
+        if cmd == "vscode":
+            if vscode_conflict(app):
+                print("[cust] ERROR: VS Code is already open and would keep its current network.", file=sys.stderr)
+                print("[cust] Close all VS Code windows, then try again.", file=sys.stderr)
+                return 2
+            app += _vscode_flags(cfg)
         print("[cust] running '%s' via CUS (HTTP_PROXY -> %s)." % (cmd, _http_proxy_url(cfg)))
-        return _spawn(base_argv + rest, env)
+        return _spawn(app, env)
 
     print("[cust] ERROR: unknown command: %s" % cmd, file=sys.stderr)
     _print_usage()

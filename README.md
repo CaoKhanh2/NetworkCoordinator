@@ -37,7 +37,7 @@ Without uv: `python -m venv .venv` then `.venv\Scripts\pip install psutil pyyaml
 
 1. Check the headline at the top. It reads **"Ready: launched tools leave via CUS"** when Wi-Fi, both proxies and the default route are all correct.
 2. Click **Start serve mode** to run both proxies in the background.
-3. Use the **Launch via CUS** row: **Browser** / **Incognito** (each click opens a separate window; closing it keeps the proxies running), **CUST shell**, **Claude**, **Codex**.
+3. Use the **Launch via CUS** row: **Browser** / **Incognito** (each click opens a separate window; closing it keeps the proxies running), **CUST shell**, **Claude**, **Codex**, **Zed**, **VS Code**.
 4. Click **Check egress** to confirm traffic really leaves via CUS. The result and time appear next to it.
 5. Click **Stop** (or close the window) to stop the proxies and restore the Wi-Fi metric.
 
@@ -131,6 +131,8 @@ launcher:                # for cust.py
   apps:                  # for 'cust <app>'
     claude: "claude"
     codex: "codex"
+    zed: "zed"            # close Zed first: a running instance keeps its old env
+    vscode: "code"        # close VS Code first, or add --user-data-dir=<folder> for a separate instance
 ```
 
 > `config.yaml` may hold the **Wi-Fi password**. It is gitignored; do not commit or share it.
@@ -184,6 +186,12 @@ Run **serve mode** to keep both proxies up, then open a **CUST shell** with the 
 
 - **Databases:** raw TCP, so they use LGIT even inside a CUST shell. Run them anywhere.
 - **Internal web/API:** add them to `launcher.no_proxy` (domain suffix) so they use LGIT even from a CUST shell. Call tools that ignore `NO_PROXY` from a normal shell.
+
+### VS Code
+
+`cust.py vscode [folder]` (or the **VS Code** button) sets the proxy environment for extensions and terminals, and also passes `--proxy-server` / `--proxy-bypass-list`, because the VS Code window itself ignores `HTTP_PROXY` on Windows. `launcher.no_proxy` applies to both.
+
+An open VS Code would take over the launch and stay on LGIT, so the tool refuses until all its windows are closed. An `http.proxy` value in VS Code's own settings can override the proxy for extensions; leave it empty.
 
 ### Signing in to Claude Code / Codex (OAuth)
 
